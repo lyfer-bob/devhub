@@ -46,6 +46,11 @@ pub async fn watch(repo: &Path, on_change: impl Fn() + Send + 'static) -> RepoWa
         let tx = tx.clone();
         let w = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             let Ok(ev) = res else { return };
+            // Linux also reports reads. Our own `git` calls read the refs, so counting those
+            // would refresh the page for ever.
+            if ev.kind.is_access() {
+                return;
+            }
             let hit = ev.paths.is_empty()
                 || ev.paths.iter().any(|p| {
                     p.strip_prefix(&base)
@@ -96,5 +101,39 @@ mod tests {
         for no in ["index", "objects/ab/cd", "refs/heads/main.lock", "HEAD.lock", "logs/HEAD"] {
             assert!(!is_ref_change(no), "{no}");
         }
+    }
+
+    #[tokio::test]
+    async fn reading_a_repo_is_not_a_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            let ok = std::process::Command::new("git")
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+                .args(args)
+                .current_dir(tmp.path())
+                .output()
+                .unwrap();
+            assert!(ok.status.success(), "{args:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "one"]);
+        // macOS still delivers events from just before the watch started.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let _w = watch(tmp.path(), move || {
+            let _ = tx.send(());
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        while rx.try_recv().is_ok() {}
+
+        git(&["for-each-ref"]);
+        git(&["log", "--all", "--oneline"]);
+        let quiet = tokio::time::timeout(Duration::from_millis(1200), rx.recv()).await;
+        assert!(quiet.is_err(), "reading refs counted as a change");
+
+        git(&["branch", "two"]);
+        let seen = tokio::time::timeout(Duration::from_secs(8), rx.recv()).await;
+        assert!(seen.is_ok(), "a new branch was not noticed");
     }
 }
