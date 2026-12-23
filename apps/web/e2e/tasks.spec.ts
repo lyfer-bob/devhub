@@ -241,6 +241,8 @@ test('cross-links and Cmd+K find the started task, its branch and session', asyn
   // The session started for the task is found too.
   await expect(group('Claude session')).toContainText('Write release notes');
   await page.goto('/');
+  // A key pressed before the app runs is lost.
+  await expect(page.getByTestId('page-home')).toBeVisible();
   await page.keyboard.press(`${process.platform === 'darwin' ? 'Meta' : 'Control'}+k`);
   await page.locator('[cmdk-input]').fill('release notes');
   await group('Task').locator('[cmdk-item]', { hasText: 'Write release notes' }).click();
@@ -249,14 +251,13 @@ test('cross-links and Cmd+K find the started task, its branch and session', asyn
 });
 
 test('a Notion link in a Claude answer opens the task in DevHub', async ({ page }) => {
-  await page.goto(`/tasks#token=${E2E_TOKEN}`);
   const board = await page.request.get('/api/tasks/board', {
     headers: { 'x-devhub-token': E2E_TOKEN },
   });
   const { tasks } = (await board.json()) as { tasks: { id: string; title: string }[] };
   const task = tasks.find((x) => x.title === 'Write release notes')!;
 
-  await page.goto('/claude');
+  await page.goto(`/claude#token=${E2E_TOKEN}`);
   await page
     .locator('.proj')
     .filter({ hasText: basename(repo) })

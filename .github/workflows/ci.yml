@@ -1,6 +1,8 @@
 name: CI
+# A tag is put on a commit that already passed, so only branches run.
 on:
   push:
+    branches: ['**']
   pull_request:
 
 # Public repo: the job token can only read; no secrets are used anywhere.
