@@ -91,9 +91,9 @@ async fn pulls_only_changes_with_the_sync_token_and_recovers_from_410() {
     let t = setup();
     sign_in(&t).await;
     let before = calls(&t).await.len();
-    let at = time::OffsetDateTime::now_utc() + time::Duration::hours(2);
-    let start = devhub_core::google::iso_ms((at.unix_timestamp()) * 1000);
-    let end = devhub_core::google::iso_ms((at.unix_timestamp() + 1800) * 1000);
+    let at = devhub_core::dates::now_ms() + 2 * 3_600_000;
+    let start = devhub_core::dates::iso_ms(at);
+    let end = devhub_core::dates::iso_ms(at + 1_800_000);
     t.f.control("google/put", json!({ "id": "ev-new", "status": "confirmed", "summary": "Hotfix sync",
         "start": { "dateTime": start }, "end": { "dateTime": end }, "hangoutLink": "https://meet.google.com/hot-fix" })).await;
     t.f.control("google/remove", json!({ "id": "ev-1on1" })).await;

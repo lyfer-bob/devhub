@@ -51,15 +51,11 @@ pub fn build_scope(layers: &[Vars]) -> Scope {
     s
 }
 
-pub fn iso_now() -> String {
-    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
-}
-
 fn dynamic(name: &str) -> Option<String> {
     Some(match name {
         "$guid" | "$randomUUID" => uuid::Uuid::new_v4().to_string(),
-        "$timestamp" => chrono::Utc::now().timestamp().to_string(),
-        "$isoTimestamp" => iso_now(),
+        "$timestamp" => jiff::Timestamp::now().as_second().to_string(),
+        "$isoTimestamp" => crate::now_iso_ms(),
         "$randomInt" => rand::thread_rng().gen_range(0..=1000).to_string(),
         _ => return None,
     })

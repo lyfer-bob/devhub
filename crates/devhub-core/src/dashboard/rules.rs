@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use chrono::{Datelike, NaiveDate};
+use crate::dates::{days_since_epoch, parse_day, plus_days, EPOCH};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize, Serializer};
 
@@ -104,13 +104,9 @@ pub const DEFAULT_RULES: Rules = Rules {
     ot_cap: None,
 };
 
-pub fn parse_day(s: &str) -> Option<NaiveDate> {
-    NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
-}
-
 pub fn dow(date: &str) -> u32 {
     parse_day(date)
-        .map(|d| d.weekday().num_days_from_sunday())
+        .map(|d| d.weekday().to_sunday_zero_offset() as u32)
         .unwrap_or(0)
 }
 
@@ -125,19 +121,16 @@ pub fn each_day(from: &str, to: &str) -> Vec<String> {
     };
     let mut out = Vec::new();
     while d <= end {
-        out.push(d.format("%Y-%m-%d").to_string());
-        d = d.succ_opt().unwrap();
+        out.push(d.to_string());
+        let Ok(next) = d.tomorrow() else { break };
+        d = next;
     }
     out
 }
 
 pub fn add_days(date: &str, n: i64) -> String {
     parse_day(date)
-        .map(|d| {
-            (d + chrono::Duration::days(n))
-                .format("%Y-%m-%d")
-                .to_string()
-        })
+        .map(|d| plus_days(d, n).to_string())
         .unwrap_or_else(|| date.to_string())
 }
 
@@ -706,7 +699,7 @@ pub fn to_step(n: f64) -> f64 {
 }
 
 /// What one day can hold, from its timesheet kind: `(normal, ot)`. A full working day (also one
-/// still ahead) gets `day_points`, half-day leave half of it; Break Down, leave, holidays and
+/// still ahead: it counts in the capacity, not in the points so far) gets `day_points`, half-day leave half of it; Break Down, leave, holidays and
 /// weekends none. Reported OT adds hours at the same rate (8 h = `day_points`).
 pub fn day_capacity(day: &TsDay, cfg: &PointsConfig) -> (f64, f64) {
     let weekday = (1..=5).contains(&day.dow);
@@ -805,16 +798,11 @@ pub struct Sprint {
 
 /// Sprint containing `date` (local YYYY-MM-DD) from the anchor and length.
 pub fn sprint_of(date: &str, cfg: &PointsConfig) -> Sprint {
-    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1).unwrap();
-    let day = |s: &str| parse_day(s).map(|d| (d - epoch).num_days()).unwrap_or(0);
+    let day = |s: &str| parse_day(s).map(days_since_epoch).unwrap_or(0);
     let anchor = day(&cfg.sprint_anchor);
     let idx = (day(date) - anchor).div_euclid(cfg.sprint_days);
     let start = anchor + idx * cfg.sprint_days;
-    let iso = |n: i64| {
-        (epoch + chrono::Duration::days(n))
-            .format("%Y-%m-%d")
-            .to_string()
-    };
+    let iso = |n: i64| plus_days(EPOCH, n).to_string();
     Sprint {
         number: cfg.sprint_anchor_number + idx,
         start: iso(start),

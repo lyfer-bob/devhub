@@ -23,9 +23,19 @@ plain-text summary you can copy.
 - A task from another sprint **never** gets points, even if it shows activity that day.
   - Example: an old task's idle Claude session logging a "background command stopped"
     notification must not give it points in the current sprint.
+- **Only the tasks of one person** (their name in the mapped Assignee property), see section 7.
 - Past sprints do not filter by status, because their tasks have usually moved on to deploy.
 
-## 3. What a sprint is worth (capacity)
+## 3. What a sprint is worth
+
+**Points are for man-days that have been worked: 1 man-day = 2 points.** The current sprint shows the
+points of its days **up to and including today**; it grows by 2 with each working day and reaches its
+full worth on the last one. Days still ahead give nothing yet. A past sprint shows all its days.
+
+- Example: Monday is the Break Down day, today is Thursday, no holiday and no leave → Tuesday,
+  Wednesday, Thursday = 3 man-days × 2 = **6 points**.
+- The page shows both numbers: `6 / 16 pt` = points so far / what the whole sprint can give
+  (**capacity**, the same table over all its days).
 
 | Day | Points |
 | --- | --- |
@@ -36,11 +46,17 @@ plain-text summary you can copy.
 | Reported OT | hours ÷ 4, added on top |
 
 - Without reported OT, **one day's tasks never add up to more than 2**.
-- Normal sprint: 10 days × 2 = 20, minus 2 for the Break Down day = **18**.
+- Normal sprint: 10 days × 2 = 20, minus 2 for the Break Down day = **18**, the most a sprint can
+  give without OT. Holidays and leave lower it.
 - If BD falls on a leave day, the day is counted once (as leave).
   - Example: 3 days leave (BD was one of them) + 2 holidays → 5 days × 2 = **10**.
 
 ### Break Down days: free work
+
+The **first day of a sprint is its Break Down day**. DevHub reads it from the calendar (`BD …` /
+`Break Down …`); a sprint with none there has it on its first weekday. If that day is a holiday or a
+leave day, it stays one and nothing more is taken off. (The Timesheet page shows only Break Down days
+that are in the calendar.)
 
 Work done on a Break Down day **never earns points**; that day is worth 0 and nothing from it
 is split. The sprint points page and the copied summary still list **which tasks were
@@ -51,9 +67,10 @@ that day. A BD that falls on a leave day is listed only if something was done an
 
 1. **Per day:** the counted tasks that have hours in the timesheet that day share that day's
    points by **hours × difficulty**.
-2. **Leftover:** days with no hours on a counted task, and days still ahead, go into a pool.
+2. **Leftover:** days so far with no hours on a counted task go into a pool.
    The pool is shared among the sprint's counted tasks by (hours in the sprint, at least 1) ×
-   difficulty. So **the sprint always adds up to its capacity**.
+   difficulty. So **the tasks always add up to the points of the days so far**. A task
+   nobody has worked on yet gets points only from that pool.
 3. Steps of **0.25**. Every task gets at least 0.25, and the parts always add up exactly.
 4. Difficulty is 1–5, taken from a mapped Notion property. Otherwise it is estimated from
    commits and Claude sessions; with no data it defaults to 3.
@@ -84,7 +101,8 @@ DEV-104  1.75  points
 DEV-105  0.5  points
 ```
 
-- One line per task (`DEV-xxxx  N  points`), most points first. The total equals the capacity.
+- One line per task (`DEV-xxxx  N  points`), most points first. The total is the points so far
+  (section 3).
 - After the tasks, one line per Break Down day with what was done on it (no points):
 
   ```
@@ -96,6 +114,30 @@ DEV-105  0.5  points
   (`Sprint 12 (รวม 10 point)`, `วัน Break Down (ไม่นับ point):`).
 - A split can be adjusted by hand, as long as the total stays the same: use the Timesheet
   manual override for that day.
+- For someone other than the user, the first line has their name: `Sprint 12 · Sam (total 16 points)`.
+
+## 7. Whose points (the person filter)
+
+The top bar of Home, Tasks and Dashboard has a person filter. Its names come from the mapped
+Assignee property. A pick is for **all pages**, or for **only this one** (Home, Tasks, Overview and
+Sprint points can each show another person). It is saved in the app (`personFilter` in
+`/settings`) and stays until it is changed.
+
+| Picked | Tasks that count | Days (leave, OT, holidays) |
+| --- | --- | --- |
+| Nobody yet (first start) | Everyone's, or the people named by an Assignee condition in the Tasks filter | The user's |
+| The user | The user's tasks | The user's |
+| Someone else | That person's tasks | Theirs: leave rows with their name, calendar events with their name in the title, OT rows with their name or on their tasks |
+| Everyone | Everyone's | The user's: the page says that all tasks share one person's points |
+
+- The tasks still add up to that person's points so far. A task with two assignees counts for both.
+- **Commits, Claude sessions and manual hours on this computer are the user's own**, so they never
+  count for someone else. For them a day is split by the status changes and in-progress days that
+  DevHub saw in Notion; days without any go into the pool (section 4).
+- DevHub knows which person is the user from **This is me** (Overview), else from the leave names
+  on the Timesheet page, else from the people in the Tasks filter. Until then it shows commits and
+  hours for nobody.
+- The Timesheet page, its export and the Telegram bot are always the user's own.
 
 ## Settings (`/dashboard/config`)
 

@@ -1,6 +1,6 @@
 import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { passesFilter, relativeTime, t } from '@devhub/shared';
+import { passesFilter, relativeTime, t, withPerson } from '@devhub/shared';
 import { Button, EmptyState, Icon, Input, Segmented, Spinner } from '@devhub/ui';
 import { api } from '../../lib/api';
 import { qk, queryClient } from '../../lib/query';
@@ -15,6 +15,7 @@ import { TaskDrawer } from './TaskDrawer';
 import { BoardView, CalendarView, TableView } from './Views';
 import './tasks.css';
 import { useNav } from '../../lib/goto';
+import { usePersonOn } from '../../stores/person';
 
 type View = 'board' | 'table' | 'calendar';
 const VIEW_KEY = 'devhub.tasks.view';
@@ -86,7 +87,10 @@ export default function TasksPage() {
   }, [intent]);
   const [adding, setAdding] = useState(false);
   const [editMapping, setEditMapping] = useState(false);
-  const filter = useActiveFilter(b);
+  const saved = useActiveFilter(b);
+  const person = usePersonOn('tasks');
+  const assignee = b?.mapping?.tasks.assignee;
+  const filter = useMemo(() => withPerson(saved, assignee, person), [saved, assignee, person]);
   const tasks = useMemo(() => {
     if (!b) return [];
     const related = new Map(b.related.map((p) => [p.id, p]));
@@ -174,7 +178,13 @@ export default function TasksPage() {
           </div>
         </div>
       )}
-      {ready && b && <FilterBar board={b} shown={tasks.length} />}
+      {ready && b && (
+        <FilterBar
+          board={b}
+          shown={tasks.length}
+          replaced={person === undefined ? null : (assignee ?? null)}
+        />
+      )}
       {ready && b?.error && <div className="banner tasks-error">{b.error}</div>}
       {ready && adding && <NewTask statusId={firstStatus} onDone={() => setAdding(false)} />}
       {body}

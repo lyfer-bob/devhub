@@ -1,6 +1,6 @@
 # DevHub security checklist
 
-Reviewed 2026-12-23 for version 1.0.0 (Rust core + Tauri, no local server), item by item against the rules in `CLAUDE.md` and the "Security" section of `docs/PLAN.md`. Go through this list again before every release (step 3 of [RELEASING.md](RELEASING.md)); each row carries the date of its last change.
+Reviewed 2026-12-24 for version 1.1.0 (Rust core + Tauri, no local server), item by item against the rules in `CLAUDE.md` and the "Security" section of `docs/PLAN.md`. Go through this list again before every release (step 3 of [RELEASING.md](RELEASING.md)); each row carries the date of its last change.
 
 Status: ✅ done and covered by a test · 🟡 done, with a note · ⏳ open
 
@@ -26,11 +26,10 @@ Status: ✅ done and covered by a test · 🟡 done, with a note · ⏳ open
 | — | Google sign-in | ✅ | PKCE S256, loopback `127.0.0.1` with `state` check and 5-minute timeout, `calendar.readonly`, refresh token only in the keychain (`google.rs`). |
 | — | One instance per data folder | ✅ | `lock.rs` file lock; another process on the same folder shows "Another DevHub is using this data" instead of sharing SQLite or polling Telegram twice. |
 | — | `.env` settings file and publishing the code | ✅ (2026-12-22) | `.env` in the app data folder holds plain settings only (`crates/devhub-core/src/envfile.rs`, keys in `.env.example`): no `${}` expansion, nothing run, ≤ 64 KB, must be a plain file not writable by others (`chmod 600`), every value checked by the app's own validators. A key named like a secret (`*_TOKEN`, `*_SECRET`, `*_API_KEY`, `PASSWORD`, …) or a value shaped like a token (Notion, Claude, GitHub, Telegram, Google, JWT, private key) is refused and reported by key name only; the UI (Connections → Settings file (.env)) and `/settings/env` never show values. Tests: `envfile::tests`, `security.rs::env_file_gives_settings_but_never_secrets` (secrets in `.env` reach neither the DB file nor the keychain; connections stay "not connected"), `EnvFileCard.test.tsx`. `.gitignore` covers `.env*` (except `.env.example`), databases, `.private-terms`. `scripts/check-secrets.mjs` (in `pnpm check` / CI) fails on committed `.env`/DB/key files, real-looking tokens and any word in your own git-ignored `.private-terms`; `--history` scans every commit. `scripts/export-public.mjs` publishes the last commit with a fresh one-commit history (refuses without a LICENSE, leaves out `export-ignore` paths) and runs the history scan on it. |
-| — | Dependencies | ✅ | `cargo audit`: 0 vulnerabilities (11.9: `rusqlite` 0.32 → 0.44 fixed RUSTSEC-2026-0459, a medium CVE in bundled SQLite). `cargo deny check` (advisories, licences, crates.io only): ok, see `deny.toml`. `pnpm audit`: no known vulnerabilities. CI runs all three. 🟡 Unmaintained notices without a fix: `chrono` (ignored with reason, follow-up to replace), `unsafe-libyaml`, `zbus*` (Linux-only, not built for macOS/Windows). |
+| — | Person filter | ✅ (2026-12-24) | The names and Notion ids come from the user's own tasks and stay on this computer (`personFilter` in SQLite). `/settings` takes only the four known pages and short text; `?person=` takes only a plain Notion id. The local commits, Claude sessions and manual hours are never credited to someone else. Tests: `settings.rs`, `tests/dashboard.rs`, `e2e/whose.spec.ts`. |
+| — | Dependencies | ✅ | `cargo audit`: 0 vulnerabilities (11.9: `rusqlite` 0.32 → 0.44 fixed RUSTSEC-2026-0459, a medium CVE in bundled SQLite). `cargo deny check` (advisories, licences, crates.io only): ok, see `deny.toml`. `pnpm audit`: no known vulnerabilities. CI runs all three. Dates use `jiff` (maintained; replaced `chrono` 2026-12-24). `cargo audit` still names `chrono`: it is only an unused option of `serde_with` in `Cargo.lock`, not built into the app (`cargo tree -i chrono --target all` is empty). 🟡 Unmaintained notices without a fix: `unsafe-libyaml`, `zbus*` (Linux-only, not built for macOS/Windows). |
 
 ## Open items
 
-
 - Windows run on a real Windows machine: keychain (Credential Manager), data folder, DLL search order and installer permissions, whole-app E2E with `tauri-driver`.
 - Code signing / notarisation and a signed updater (needs certificates and an update key).
-- Replace `chrono` (unmaintained) with `jiff` or `time`.

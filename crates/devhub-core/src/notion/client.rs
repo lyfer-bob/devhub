@@ -48,9 +48,8 @@ fn retry_after(h: &reqwest::header::HeaderMap) -> Option<Duration> {
     if let Ok(secs) = v.parse::<f64>() {
         return Some(Duration::from_secs_f64(secs.clamp(0.0, 60.0)));
     }
-    let at = time::OffsetDateTime::parse(v, &time::format_description::well_known::Rfc2822).ok()?;
-    let d = at - time::OffsetDateTime::now_utc();
-    Some(Duration::from_millis(d.whole_milliseconds().clamp(0, 60_000) as u64))
+    let wait = crate::dates::parse_http_date(v)?.as_millisecond() - crate::dates::now_ms();
+    Some(Duration::from_millis(wait.clamp(0, 60_000) as u64))
 }
 
 impl Client {

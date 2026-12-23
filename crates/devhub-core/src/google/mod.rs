@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::dates::{iso_ms, now_ms, parse_ms};
 use crate::secrets::names;
 use crate::{Body, Core, Response};
 use events::normalize_event;
@@ -85,26 +86,6 @@ fn encode_uri_component(s: &str) -> String {
         }
     }
     o
-}
-
-fn now_ms() -> i64 {
-    (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
-}
-
-/// `Date.prototype.toISOString()`.
-pub fn iso_ms(ms: i64) -> String {
-    let t = time::OffsetDateTime::from_unix_timestamp_nanos(ms as i128 * 1_000_000).unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
-    t.format(time::macros::format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"))
-        .unwrap_or_default()
-}
-
-/// `Date.parse` for RFC 3339 date-times and YYYY-MM-DD (UTC midnight).
-pub fn parse_ms(s: &str) -> Option<i64> {
-    if let Ok(t) = time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339) {
-        return Some((t.unix_timestamp_nanos() / 1_000_000) as i64);
-    }
-    let d = time::Date::parse(s, time::macros::format_description!("[year]-[month]-[day]")).ok()?;
-    Some(d.midnight().assume_utc().unix_timestamp() * 1000)
 }
 
 fn changed(core: &Core) {
@@ -565,17 +546,4 @@ pub async fn route(core: &Arc<Core>, method: &str, path: &str, q: &str, body: &B
     }
     .await;
     Some(r.unwrap_or_else(CalendarError::response))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dates_like_js() {
-        assert_eq!(parse_ms("2026-12-04"), Some(1_796_342_400_000));
-        assert_eq!(parse_ms("2026-12-04T07:00:00+07:00"), Some(1_796_342_400_000));
-        assert_eq!(iso_ms(1_796_342_400_123), "2026-12-04T00:00:00.123Z");
-        assert_eq!(parse_ms("nope"), None);
-    }
 }

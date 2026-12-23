@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import {
@@ -7,6 +8,7 @@ import {
   t,
   until,
   upcoming,
+  withPerson,
   type ClaudeSession,
   type GitRef,
   type PageId,
@@ -14,6 +16,7 @@ import {
 import { Button, Icon, Tag } from '@devhub/ui';
 import { api } from '../../lib/api';
 import { qk } from '../../lib/query';
+import { personParam, usePersonOn } from '../../stores/person';
 import { useUi } from '../../stores/ui';
 import { useClaude } from '../claude/store';
 import { dayKey, dayTitle, hhmm, timedOn, timeRange } from '../calendar/model';
@@ -33,8 +36,13 @@ function greeting(h: number) {
 function useActiveTasks() {
   const q = useBoard(30_000);
   const b = q.data;
-  if (!b?.mapping) return { board: b ?? null, active: [], backlog: false };
-  return { board: b, ...homeTasks(b) };
+  const person = usePersonOn('home');
+  // Thousands of tasks: once per change, not on every tick of the clock.
+  return useMemo(() => {
+    if (!b?.mapping) return { board: b ?? null, active: [], backlog: false };
+    const filter = withPerson(b.filter, b.mapping.tasks.assignee, person);
+    return { board: b, ...homeTasks({ ...b, filter }) };
+  }, [b, person]);
 }
 
 function useRecentSessions() {
@@ -85,7 +93,7 @@ export default function HomePage() {
   const sessions = useRecentSessions();
   const branches = usePendingBranches();
   const ts = useTimesheet(monthKey(new Date()), !!board?.mapping);
-  const pts = usePoints(0, !!board?.mapping);
+  const pts = usePoints(0, personParam(usePersonOn('home')), !!board?.mapping);
   // Nothing to continue yet: offer the setup instead.
   const fresh = !!board && !board.mapping && cal.data?.connected === false;
   const today = new Date(now);
@@ -186,7 +194,9 @@ export default function HomePage() {
         <div className="card stat">
           <div className="lbl">
             <Icon name="dash" size={14} />
-            {t('Man-hours this month', 'Man-hour เดือนนี้')}
+            {pts.data?.own === false
+              ? t('Your man-hours this month', 'Man-hour ของคุณเดือนนี้')
+              : t('Man-hours this month', 'Man-hour เดือนนี้')}
           </div>
           <div className="val num" data-testid="home-manhour">
             {ts.data ? ts.data.summary.totalHours : '–'}

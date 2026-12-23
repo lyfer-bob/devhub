@@ -12,6 +12,7 @@ use url::Url;
 use super::mask::sensitive_key;
 use super::model::{Cookie, Timing, MAX_REDIRECTS, MAX_RESPONSE_BYTES, TIMEOUT_MS};
 use super::resolve::Prepared;
+use crate::dates;
 
 pub struct RawResponse {
     pub status: u16,
@@ -440,9 +441,8 @@ pub fn parse_set_cookie(headers: &[(String, String)]) -> Vec<Cookie> {
                         if c.expires.is_none() {
                             let secs = val.trim().parse::<f64>().unwrap_or(f64::NAN);
                             c.expires = Some(if secs.is_finite() {
-                                (chrono::Utc::now() + chrono::Duration::milliseconds((secs * 1000.0) as i64))
-                                    .format("%a, %d %b %Y %H:%M:%S GMT")
-                                    .to_string()
+                                let ms = (secs * 1000.0) as i64; // a huge number becomes i64::MAX
+                                dates::http_date(dates::plus_ms(jiff::Timestamp::now(), ms))
                             } else {
                                 "Invalid Date".into()
                             });
@@ -499,6 +499,16 @@ mod tests {
         assert_eq!(as_text(&[0x89, 0x50, 0, 1], ""), None);
         assert_eq!(as_text(b"hi", "image/png"), None);
         assert_eq!(as_text(b"plain", "").as_deref(), Some("plain"));
+    }
+
+    /// The server chooses this number: a huge one must not crash the request.
+    #[test]
+    fn cookie_max_age_of_any_size() {
+        let expires = |age: &str| parse_set_cookie(&[("Set-Cookie".into(), format!("a=1; Max-Age={age}"))])[0].expires.clone().unwrap();
+        assert!(expires("60").ends_with(" GMT"));
+        assert!(expires("1e300").ends_with(" 9999 22:00:00 GMT"), "{}", expires("1e300"));
+        assert!(expires("-1e300").ends_with(" GMT"));
+        assert_eq!(expires("soon"), "Invalid Date");
     }
 
     #[test]

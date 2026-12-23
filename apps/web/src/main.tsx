@@ -11,6 +11,7 @@ import { httpDev } from './lib/transport';
 import { useServerStatus } from './stores/server';
 import { applyTheme, useTheme } from './stores/theme';
 import { applyLang, useLang } from './stores/lang';
+import { usePerson } from './stores/person';
 import { api } from './lib/api';
 
 applyTheme(useTheme.getState().theme);
@@ -22,11 +23,14 @@ const token = http ? bootstrapSession() : null;
 setSessionToken(token);
 if (!http || token) connectEvents();
 else useServerStatus.getState().set('no-session');
-// The core's saved language wins (e.g. a fresh browser profile in dev).
+// The core's saved language and person filter win (e.g. a fresh browser profile in dev).
 if (!http || token)
   void api
     .settings()
-    .then((s) => useLang.getState().adopt(s.language))
+    .then((s) => {
+      useLang.getState().adopt(s.language);
+      usePerson.getState().adopt(s.personFilter);
+    })
     .catch(() => undefined);
 
 /** Switching language redraws every page (text comes from `t()` at render time). Data stays in

@@ -19,6 +19,22 @@ const BROWSERS = [
 export const pickedFolder = (browser: string) =>
   join(tmpdir(), `devhub-e2e-folder-${browser}`, 'picked');
 
+/** The current sprint began on Monday of last week, whatever day the tests run (a sprint's first
+ *  day is its Break Down day and has no points yet). */
+export function sprintSinceLastWeek() {
+  const d = new Date();
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7) - 7);
+  const two = (n: number) => String(n).padStart(2, '0');
+  return {
+    sprintAnchor: `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`,
+    sprintAnchorNumber: 25,
+  };
+}
+
+/** The fake services' own address (scripts/dev.mjs: the server's port + 2000), to change them. */
+export const fakesUrl = (browser: string) =>
+  `http://127.0.0.1:${(BROWSERS.find((b) => b.name === browser)?.server ?? 0) + 2000}`;
+
 export default defineConfig({
   testDir: './e2e',
   // Each run empties its folder when it starts.

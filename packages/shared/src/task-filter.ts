@@ -38,6 +38,23 @@ export const TaskFilter = z.object({
 });
 export type TaskFilter = z.infer<typeof TaskFilter>;
 
+/**
+ * The saved filter with the picked person in place of its own conditions on `assignee`
+ * (`undefined`: nobody was ever picked, the filter stays as it is; null: everyone).
+ */
+export function withPerson(
+  filter: TaskFilter | null | undefined,
+  assignee: string | null | undefined,
+  person: { id: string } | null | undefined,
+): TaskFilter | null {
+  if (person === undefined || !assignee) return filter ?? null;
+  const conds = (filter?.on ? filter.conds : []).filter(
+    (c) => !(c.kind === 'person' && c.propId === assignee),
+  );
+  if (person) conds.unshift({ kind: 'person', propId: assignee, userIds: [person.id] });
+  return { on: true, conds };
+}
+
 function optionIdsOf(t: Pick<Task, 'props'>, propId: string): string[] {
   const p = t.props[propId];
   if (!p) return [];

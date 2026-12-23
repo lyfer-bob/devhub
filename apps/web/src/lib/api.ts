@@ -54,6 +54,7 @@ import {
   CalendarState,
   type GoogleClientBody,
   PointsConfig,
+  PeopleResponse,
   PointsResponse,
   OverviewResponse,
   TimesheetResponse,
@@ -348,8 +349,10 @@ export const api = {
     clearOverride: (date: string) =>
       request(Ok, `/dashboard/timesheet/overrides/${date}`, { method: 'DELETE' }),
     rescan: () => request(Ok, '/dashboard/rescan', { method: 'POST' }),
-    overview: () => request(OverviewResponse, '/dashboard/overview'),
-    points: (sprint = 0) => request(PointsResponse, `/dashboard/points${qs({ sprint })}`),
+    people: () => request(PeopleResponse, '/dashboard/people'),
+    overview: (person = '') => request(OverviewResponse, `/dashboard/overview${qs({ person })}`),
+    points: (sprint = 0, person = '') =>
+      request(PointsResponse, `/dashboard/points${qs({ sprint, person })}`),
     setLeaveNames: (names: string[]) =>
       request(z.object({ names: z.array(z.string()) }), '/dashboard/timesheet/leave-names', {
         method: 'PUT',

@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { dateFormat } from '@devhub/shared';
 import { api } from '../../lib/api';
 
@@ -50,19 +50,35 @@ export function useTimesheetTasks(enabled: boolean) {
   });
 }
 
-export function useOverview() {
+/** Everyone the person filter can pick. */
+export function usePeople(enabled = true) {
   return useQuery({
-    queryKey: ['dashboard', 'overview'],
-    queryFn: api.dashboard.overview,
+    queryKey: ['dashboard', 'people'],
+    queryFn: api.dashboard.people,
+    staleTime: 60_000,
+    retry: false,
+    enabled,
+  });
+}
+
+// `person` is a value of `personParam`. While another person's numbers are on their way the last
+// ones stay on screen (`isPlaceholderData`, dimmed), so switching never flashes an empty page.
+
+export function useOverview(person = '') {
+  return useQuery({
+    queryKey: ['dashboard', 'overview', person],
+    queryFn: () => api.dashboard.overview(person),
+    placeholderData: keepPreviousData,
     staleTime: 60_000,
     retry: false,
   });
 }
 
-export function usePoints(offset: number, enabled = true) {
+export function usePoints(offset: number, person = '', enabled = true) {
   return useQuery({
-    queryKey: ['dashboard', 'points', offset],
-    queryFn: () => api.dashboard.points(offset),
+    queryKey: ['dashboard', 'points', offset, person],
+    queryFn: () => api.dashboard.points(offset, person),
+    placeholderData: keepPreviousData,
     staleTime: 60_000,
     retry: false,
     enabled,

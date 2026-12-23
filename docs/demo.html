@@ -328,6 +328,19 @@ table.t tr:hover td{background:var(--panel2)}
 .step.done{background:var(--green)}
 .step.cur{background:var(--accent)}
 /* The app's Claude page, Timesheet, Dashboard, Tasks and Calendar views */
+.person-picker{position:relative}
+.person-btn{display:inline-flex;align-items:center;gap:6px;max-width:240px;padding:3px 9px;border:1px solid var(--border);border-radius:8px;background:none;color:var(--text);font:inherit;font-size:var(--fs-sm);white-space:nowrap;cursor:pointer}
+.person-btn:hover,.person-btn[aria-expanded="true"]{background:var(--panel3)}
+.person-btn.on{border-color:var(--accent)}
+.person-only{padding:0 6px;border-radius:6px;background:var(--accent-soft);color:var(--accent)}
+.person-menu{position:absolute;right:0;top:calc(100% + 6px);z-index:40;display:flex;flex-direction:column;gap:8px;width:310px;padding:8px;border:1px solid var(--border2);border-radius:12px;background:var(--panel);box-shadow:0 12px 32px rgb(0 0 0 / 35%)}
+.person-menu[hidden]{display:none}
+.person-menu .seg{display:flex}
+.person-menu .seg button{flex:auto;padding-inline:8px;font-size:var(--fs-sm);white-space:nowrap}
+.person-row,.person-follow{display:flex;align-items:center;gap:8px;width:100%;padding:6px 8px;border:0;border-radius:7px;background:none;color:var(--text);font:inherit;font-size:var(--fs-sm);text-align:left;cursor:pointer}
+.person-row:hover{background:var(--panel3)}
+.person-row .ck{margin-left:auto;color:var(--accent)}
+.person-follow{border-top:1px solid var(--border);border-radius:0;color:var(--accent)}
 .lang-switch{display:inline-flex;border:1px solid var(--border);border-radius:8px;overflow:hidden}
 .lang-switch button{background:transparent;border:0;color:var(--muted);font-size:var(--fs-sm);padding:3px 9px;cursor:pointer}
 .lang-switch button.on{background:var(--panel3);color:var(--text);font-weight:600}
@@ -436,7 +449,7 @@ table.t tr:hover td{background:var(--panel2)}
 <body>
 <div class="app">
   <aside class="sidebar">
-    <div class="brand"><div class="logo">D</div><div><b>DevHub</b><small>workspace · local</small></div></div>
+    <div class="brand"><div class="logo">D</div><div><b>DevHub</b><small class="num" title="DevHub version 1.1.0">v1.1.0 · local</small></div></div>
     <div class="search-btn" id="openPal"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span data-i="search">Search or run…</span><span class="kbd">⌘K</span></div>
     <nav class="nav" id="nav"></nav>
     <div class="sidebar-foot">
@@ -448,6 +461,7 @@ table.t tr:hover td{background:var(--panel2)}
     <div class="topbar">
       <h1 id="title">Home</h1><span class="crumb" id="crumb"></span>
       <div class="top-right">
+        <div class="person-picker" id="person"></div>
         <div class="meet-pill">Sprint review · 14:00 · in 3 h 18 min <button onclick="toast('Opening Google Meet in the browser')">Join</button></div>
         <span class="row hint"><span class="dot"></span><span data-i="ready">Ready</span></span>
         <div class="lang-switch" role="group" aria-label="Language"><button data-l="en" class="on">EN</button><button data-l="th">ไทย</button></div>
@@ -469,6 +483,7 @@ const I = {
   api:'<path d="M4 7h16M4 12h10M4 17h7"/><circle cx="18" cy="16" r="3"/>',
   git:'<circle cx="6" cy="6" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="9" r="2.2"/><path d="M6 8.2v7.6M18 11.2c0 4-6 3-11 5"/>',
   claude:'<path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M5.6 18.4l2.8-2.8M15.6 8.4l2.8-2.8"/>',
+  user:'<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.6-6 8-6s8 2 8 6"/>',
   tasks:'<rect x="3" y="4" width="7" height="16" rx="2"/><rect x="14" y="4" width="7" height="10" rx="2"/>',
   cal:'<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>',
   dash:'<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
@@ -505,22 +520,68 @@ const tr = k => (lang==='th' ? TH[k] : EN[k]) || k;
 /* ---------- Mock data ---------- */
 const TODAY = new Date('2026-12-04T10:42:00');
 const PROJECTS = {A:{name:'Customer Portal', code:'PRJ-CP', color:'var(--accent)'}, B:{name:'Payment Gateway', code:'PRJ-PG', color:'var(--green)'}, C:{name:'Internal Tools', code:'PRJ-IT', color:'var(--yellow)'}};
-/* Points follow docs/POINTS.md: 2 a full day, so 10 days - 1 holiday - 1 Break Down = 8 x 2 = 16,
-   split by hours x difficulty between the sprint's tasks that are In progress or in Review. */
+/* Points follow docs/POINTS.md: 2 a man-day. The whole sprint: 10 days - 1 holiday - 1 Break Down
+   = 8 x 2 = 16. So far (Mon Break Down, today Fri): 4 man-days x 2 = 8, split by hours x difficulty between the sprint's tasks that are In progress or in Review. */
 const SPRINT = {n:24, dates:'30 Nov – 11 Dec', cap:16};
 let TASKS = [
-  {id:'DEV-142', title:'Rate limit for login API', p:'A', st:'prog', hrs:10, days:2, diff:4, pt:6.25, due:'5 Dec', day:5, sprint:24},
-  {id:'DEV-150', title:'Refresh token rotation', p:'A', st:'prog', hrs:4, days:1, diff:3, pt:2, due:'8 Dec', day:8, sprint:24},
-  {id:'DEV-151', title:'Webhook retry + dead letter queue', p:'B', st:'todo', hrs:0, days:0, diff:5, due:'11 Dec', day:11, sprint:24},
-  {id:'DEV-139', title:'Fix empty payload causing 500', p:'B', st:'done', hrs:3, days:1, diff:2, due:'2 Dec', day:2, sprint:24},
-  {id:'DEV-147', title:'Monthly report export page', p:'C', st:'review', hrs:6, days:2, diff:3, pt:4, due:'7 Dec', day:7, sprint:24},
-  {id:'DEV-144', title:'Dark mode for admin console', p:'C', st:'done', hrs:4, days:1, diff:2, due:'1 Dec', day:1, sprint:24},
-  {id:'DEV-153', title:'Move cron job to queue worker', p:'B', st:'todo', hrs:0, days:0, diff:4, due:'11 Dec', day:11, sprint:24},
-  {id:'DEV-146', title:'Audit log for permission changes', p:'A', st:'review', hrs:5, days:1, diff:4, pt:3.75, due:'5 Dec', day:5, sprint:24},
-  {id:'DEV-137', title:'Order list pagination', p:'B', st:'done', hrs:0, days:0, diff:1, due:'27 Nov', day:0, sprint:23}
+  {id:'DEV-142', title:'Rate limit for login API', p:'A', who:'Alex', st:'prog', hrs:10, days:2, diff:4, pt:3.5, due:'5 Dec', day:5, sprint:24},
+  {id:'DEV-150', title:'Refresh token rotation', p:'A', who:'Alex', st:'prog', hrs:4, days:1, diff:3, pt:1, due:'8 Dec', day:8, sprint:24},
+  {id:'DEV-151', title:'Webhook retry + dead letter queue', p:'B', who:'Alex', st:'todo', hrs:0, days:0, diff:5, due:'11 Dec', day:11, sprint:24},
+  {id:'DEV-139', title:'Fix empty payload causing 500', p:'B', who:'Alex', st:'done', hrs:3, days:1, diff:2, due:'2 Dec', day:2, sprint:24},
+  {id:'DEV-147', title:'Monthly report export page', p:'C', who:'Alex', st:'review', hrs:6, days:2, diff:3, pt:1.75, due:'7 Dec', day:7, sprint:24},
+  {id:'DEV-144', title:'Dark mode for admin console', p:'C', who:'Alex', st:'done', hrs:4, days:1, diff:2, due:'1 Dec', day:1, sprint:24},
+  {id:'DEV-153', title:'Move cron job to queue worker', p:'B', who:'Alex', st:'todo', hrs:0, days:0, diff:4, due:'11 Dec', day:11, sprint:24},
+  {id:'DEV-146', title:'Audit log for permission changes', p:'A', who:'Alex', st:'review', hrs:5, days:1, diff:4, pt:1.75, due:'5 Dec', day:5, sprint:24},
+  {id:'DEV-137', title:'Order list pagination', p:'B', who:'Alex', st:'done', hrs:0, days:0, diff:1, due:'27 Nov', day:0, sprint:23},
+  {id:'DEV-148', title:'Search filters on the orders page', p:'B', who:'Sam', st:'prog', hrs:9, days:2, diff:3, due:'8 Dec', day:8, sprint:24},
+  {id:'DEV-152', title:'Invoice PDF layout', p:'B', who:'Sam', st:'review', hrs:5, days:1, diff:2, due:'4 Dec', day:4, sprint:24},
+  {id:'DEV-145', title:'Upgrade the job runner', p:'C', who:'Kim', st:'prog', hrs:8, days:2, diff:4, due:'10 Dec', day:10, sprint:24},
+  {id:'DEV-154', title:'Onboarding checklist', p:'A', who:'Kim', st:'todo', hrs:0, days:0, diff:2, due:'11 Dec', day:11, sprint:24}
 ];
 const ST = {todo:{n:'Not started', c:'var(--muted)'}, prog:{n:'In progress', c:'var(--blue)'}, review:{n:'Review', c:'var(--yellow)'}, done:{n:'Done', c:'var(--green)'}};
-const points = t => t.pt || 0;
+/* The person filter: one person for every page, or another one on a single page. */
+const PEOPLE = {Alex:{me:true, done:4, cap:16, days:'8 days × 2 · Holiday 1 · BD 1'}, Kim:{done:3, cap:14, days:'7 days × 2 · Leave 1 · Holiday 1 · BD 1'}, Sam:{done:4, cap:16, days:'8 days × 2 · Holiday 1 · BD 1'}};
+const WHO = {all:'Alex', pages:{}, here:false};
+const whoPage = () => current==='dash' ? (DASH.tab==='pts'?'points':'overview') : ({home:'home', tasks:'tasks'})[current];
+const who = pg => pg in WHO.pages ? WHO.pages[pg] : WHO.all; // null = everyone
+const tasksOf = pg => TASKS.filter(t=>!who(pg)||t.who===who(pg));
+const capOf = pg => (PEOPLE[who(pg)]||PEOPLE.Alex).cap; // the whole sprint
+const doneOf = pg => (PEOPLE[who(pg)]||PEOPLE.Alex).done; // man-days up to today
+const DASH = {tab:'ov'};
+const WHO_PAGE = {home:['Home','หน้าแรก'], tasks:['Tasks','Tasks'], overview:['Overview','ภาพรวม'], points:['Sprint points','Point ของ sprint']};
+function renderWho(open){
+  const el=document.getElementById('person'), pg=whoPage(), T=(en,th)=>lang==='th'?th:en;
+  if(!pg){ el.innerHTML=''; return; }
+  const now=who(pg), own=pg in WHO.pages;
+  if(!open) WHO.here=own;
+  const row=(v,n,note='')=>`<button class="person-row" role="menuitemradio" aria-checked="${now===v}" data-v="${v||''}">${n}${note?`<span class="muted">${note}</span>`:''}<span class="ck">${now===v?'✓':''}</span></button>`;
+  el.innerHTML=`<button class="person-btn ${now?'on':''}" id="personBtn" aria-haspopup="menu" aria-expanded="${!!open}" title="${T('Whose tasks and points to show','เลือกว่าจะดู task และ point ของใคร')}">${icon('user',13)}<span>${now||T('Everyone','ทุกคน')}</span>${own?`<span class="person-only">${T('this page','หน้านี้')}</span>`:''}<span class="muted">▾</span></button>
+  <div class="person-menu" id="personMenu" ${open?'':'hidden'}>
+    <div class="seg"><button data-h="" class="${WHO.here?'':'on'}">${T('All pages','ทุกหน้า')}</button><button data-h="1" class="${WHO.here?'on':''}">${T('Only','เฉพาะ')} ${WHO_PAGE[pg][lang==='th'?1:0]}</button></div>
+    <input class="input" id="personFind" placeholder="${T('Find a person…','ค้นหาคน…')}" aria-label="${T('Find a person','ค้นหาคน')}">
+    <div role="menu" id="personRows">${row(null,T('Everyone','ทุกคน'))}${Object.keys(PEOPLE).map(n=>row(n,n,PEOPLE[n].me?T('you','คุณ'):'')).join('')}</div>
+    ${own?`<button class="person-follow">${T('Use the same person as the other pages','ใช้คนเดียวกับหน้าอื่น')}</button>`:''}
+  </div>`;
+  document.getElementById('personBtn').onclick=()=>{ renderWho(!open); if(!open) document.getElementById('personFind').focus(); };
+  el.querySelectorAll('[data-h]').forEach(b=>b.onclick=()=>{ WHO.here=!!b.dataset.h; renderWho(true); });
+  el.querySelectorAll('.person-row').forEach(b=>b.onclick=()=>{ const v=b.dataset.v||null; if(WHO.here) WHO.pages[pg]=v; else { WHO.all=v; WHO.pages={}; } redrawPage(); });
+  document.getElementById('personFind').oninput=e=>el.querySelectorAll('.person-row').forEach(b=>b.style.display=b.textContent.toLowerCase().includes(e.target.value.trim().toLowerCase())?'':'none');
+  const f=el.querySelector('.person-follow'); if(f) f.onclick=()=>{ delete WHO.pages[pg]; redrawPage(); };
+}
+/* Draw the page again for the new person, on the same Dashboard view. */
+function redrawPage(){ const tab=DASH.tab; go(current); if(current==='dash'&&tab==='pts') document.querySelector('#dashTab [data-v=pts]').click(); }
+document.addEventListener('click',e=>{ const m=document.getElementById('personMenu'); if(m&&!m.hidden&&!e.composedPath().includes(document.getElementById('person'))) renderWho(); });
+document.addEventListener('keydown',e=>{ const m=document.getElementById('personMenu'); if(e.key==='Escape'&&m&&!m.hidden) renderWho(); });
+/* Points of one page's person: Alex's are fixed, others are split the same way (steps of 0.25). */
+function pointsOf(pg){
+  const list=tasksOf(pg).filter(t=>t.sprint===SPRINT.n&&(t.st==='prog'||t.st==='review'));
+  if(who(pg)==='Alex') return TASKS.filter(t=>t.pt).map(t=>[t,t.pt]);
+  if(!list.length) return [];
+  const w=list.map(t=>Math.max(1,t.hrs)*t.diff), sum=w.reduce((a,b)=>a+b,0), units=doneOf(pg)*2*4;
+  const exact=w.map(x=>x/sum*units), out=exact.map(Math.floor);
+  exact.map((x,i)=>[x-out[i],i]).sort((a,b)=>b[0]-a[0]).slice(0,units-out.reduce((a,b)=>a+b,0)).forEach(([,i])=>out[i]++);
+  return list.map((t,i)=>[t,out[i]/4]);
+}
 
 /* ---------- Shell ---------- */
 let current = 'home';
@@ -541,7 +602,9 @@ function go(id){
   const c=document.getElementById('content');
   c.innerHTML=`<div class="page">${R[id]()}</div>`;
   c.scrollTop=0;
+  DASH.tab='ov';
   (INIT[id]||(()=>{}))();
+  renderWho();
 }
 function toast(msg){
   const t=document.getElementById('toast');
@@ -567,23 +630,23 @@ document.querySelectorAll('.lang-switch button').forEach(b=>b.onclick=()=>{
   document.querySelectorAll('[data-i="search"],[data-i="ready"]').forEach(x=>x.textContent=tr(x.dataset.i));
   document.querySelectorAll('.theme-toggle button').forEach(x=>x.textContent=tr(x.dataset.t));
   const p=PAGES.find(x=>x.id===current); document.getElementById('crumb').textContent='· '+(lang==='th'?p.th:p.sub);
-  renderNav(); botStatus();
+  renderNav(); botStatus(); renderWho();
 });
 
 /* ---------- Pages ---------- */
 const R = {}, INIT = {};
 
 R.home = () => {
-  const prog = TASKS.filter(t=>t.st==='prog'||t.st==='review');
-  const sprintPts = TASKS.reduce((s,t)=>s+points(t),0);
+  const mine = tasksOf('home'), prog = mine.filter(t=>t.st==='prog'||t.st==='review'), due = d => prog.filter(t=>t.day===d).length;
+  const sprintPts = pointsOf('home').reduce((s,[,p])=>s+p,0);
   return `
   <div class="hello"><div><h2>Good morning</h2><p>Friday 4 December 2026 · 3 meetings · ${prog.length} in progress</p></div>
   <button class="btn primary" onclick="go('tasks')">${icon('play',14)}Continue working</button></div>
   <div class="grid g4">
     <div class="card stat"><div class="lbl">${icon('cal',14)}Next meeting</div><div class="val">14:00</div><div class="hint">Sprint review · in 3 h 18 min</div></div>
-    <div class="card stat"><div class="lbl">${icon('tasks',14)}In progress</div><div class="val">${prog.length}<small>tasks</small></div><div class="hint">Due today 0 · tomorrow 2</div></div>
-    <div class="card stat"><div class="lbl">${icon('dash',14)}Man-hours this month</div><div class="val num">32<small>h</small></div><div class="hint">Dec 2026 · 4 work days</div></div>
-    <div class="card stat"><div class="lbl">${icon('dash',14)}Sprint points</div><div class="val num">${sprintPts}<small>pt</small></div><div class="hint">Sprint ${SPRINT.n} · of ${SPRINT.cap} pt capacity</div></div>
+    <div class="card stat"><div class="lbl">${icon('tasks',14)}In progress</div><div class="val">${prog.length}<small>tasks</small></div><div class="hint">Due today ${due(4)} · tomorrow ${due(5)}</div></div>
+    <div class="card stat"><div class="lbl">${icon('dash',14)}${[null,'Alex'].includes(who('home'))?'Man-hours':'Your man-hours'} this month</div><div class="val num">32<small>h</small></div><div class="hint">Dec 2026 · 4 work days</div></div>
+    <div class="card stat"><div class="lbl">${icon('dash',14)}Sprint points</div><div class="val num">${sprintPts}<small>pt</small></div><div class="hint">Sprint ${SPRINT.n} · of ${capOf('home')} pt capacity</div></div>
   </div>
   <div class="grid mt" style="grid-template-columns:1.4fr 1fr">
     <div class="card"><div class="card-h">In progress<span class="sub">From Notion · synced 1 min ago</span><button class="btn ghost sm" style="margin-left:auto" onclick="go('tasks')">View all</button></div>
@@ -946,14 +1009,14 @@ const WD = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const monthGrid = items => `<div class="mcal">${WD.map(d=>`<div class="dh">${d}</div>`).join('')}${'<div></div>'.repeat(2)}${Array.from({length:31},(_,i)=>`<div class="c ${i===3?'today':''}"><span class="muted">${i+1}</span>${items(i+1).map(x=>`<div class="i" title="${x}">${x}</div>`).join('')}</div>`).join('')}</div>`;
 const TV = {view:'board', q:''};
 const isLate = t => t.st!=='done' && t.day<4;
-const shownTasks = () => TASKS.filter(t=>t.sprint===SPRINT.n&&(t.id+' '+t.title).toLowerCase().includes(TV.q.toLowerCase()));
+const shownTasks = () => tasksOf('tasks').filter(t=>t.sprint===SPRINT.n&&(t.id+' '+t.title).toLowerCase().includes(TV.q.toLowerCase()));
 R.tasks = () => `
   <div class="row between" style="margin-bottom:12px">
     <div class="row"><div class="seg" id="taskView">${['Board','Table','Calendar'].map(v=>`<button data-v="${v.toLowerCase()}" class="${TV.view===v.toLowerCase()?'on':''}">${v}</button>`).join('')}</div>
       <input class="input" id="taskQ" placeholder="Search…" aria-label="Search tasks" value="${TV.q}" style="width:220px"></div>
     <div class="row"><span class="muted">Synced with Notion · 1 min ago</span><button class="btn ghost sm" aria-label="Sync now" onclick="toast('Synced with Notion')">↻</button><button class="btn ghost sm" onclick="toast('Pick the Notion databases and columns')">Settings</button><button class="btn primary sm" onclick="toast('Creating a new task in Notion')">+ New task</button></div>
   </div>
-  <div class="row" style="margin-bottom:14px"><button class="btn ghost sm">Filter on</button><span class="tag accent">Sprint: Sprint 24</span><span class="tag accent">Assignee: Alex</span><button class="filter-add" onclick="toast('Filter by any Notion property')">+ Filter</button><span class="hint" id="taskCount"></span></div>
+  <div class="row" style="margin-bottom:14px"><button class="btn ghost sm">Filter on</button><span class="tag accent">Sprint: Sprint 24</span><button class="filter-add" onclick="toast('Filter by any Notion property')">+ Filter</button><span class="hint" id="taskCount"></span></div>
   <div id="taskArea"></div>`;
 function renderTasks(){
   document.getElementById('taskCount').textContent=`Showing ${shownTasks().length} of ${TASKS.length} tasks`;
@@ -1143,14 +1206,16 @@ INIT.ts = () => {
 /* Dashboard */
 const line = (t,extra='') => `<div class="task-row"><span class="mono muted" style="min-width:82px">${t.id}</span><span class="ttl">${t.title}</span>${extra}<span class="tag ${{prog:'blue',review:'blue',done:'green'}[t.st]||''}">${ST[t.st].n}</span></div>`;
 function renderOverview(){
-  const list=TASKS.filter(t=>t.sprint===SPRINT.n), n=s=>list.filter(t=>s.includes(t.st)).length, done=n(['done']);
+  const own=!who('overview')||who('overview')==='Alex', pts=pointsOf('overview').reduce((s,[,p])=>s+p,0);
+  const list=tasksOf('overview').filter(t=>t.sprint===SPRINT.n), n=s=>list.filter(t=>s.includes(t.st)).length, done=n(['done']);
   const commits=[4,2,0,0,5,3,0,6,2,0,0,1,7,3], cmax=Math.max(...commits);
   document.getElementById('dashArea').innerHTML=`<div class="ov">
   <div class="grid g3">
-    <div class="card stat"><div class="lbl">Man-hours Dec to date</div><div class="val num">32<small>/ 32 h</small></div><div class="progress" style="margin:6px 0"><div style="width:100%"></div></div><div class="hint">Every day filled in</div></div>
-    <div class="card stat"><div class="lbl">Leave in 2026</div><div class="val num">7<small>days</small></div><div class="hint">Annual leave 5 · Sick leave 2</div></div>
-    <div class="card stat"><div class="lbl">Commits, last 14 days</div><div class="val num">${commits.reduce((a,b)=>a+b)}<small>commits</small></div><div class="spark" aria-label="Commits per day">${commits.map(c=>`<div class="${c?'':'zero'}" style="height:${Math.max(4,c/cmax*100)}%"></div>`).join('')}</div></div>
+    ${own?`<div class="card stat"><div class="lbl">Man-hours Dec to date</div><div class="val num">32<small>/ 32 h</small></div><div class="progress" style="margin:6px 0"><div style="width:100%"></div></div><div class="hint">Every day filled in</div></div>`:`<div class="card stat"><div class="lbl">Sprint points</div><div class="val num">${pts}<small>pt</small></div><div class="hint">of ${capOf('overview')} pt capacity</div></div>`}
+    <div class="card stat"><div class="lbl">Leave in 2026</div><div class="val num">${own?7:4}<small>days</small></div><div class="hint">${own?'Annual leave 5 · Sick leave 2':'Annual leave 4'}</div></div>
+    ${own?`<div class="card stat"><div class="lbl">Commits, last 14 days</div><div class="val num">${commits.reduce((a,b)=>a+b)}<small>commits</small></div><div class="spark" aria-label="Commits per day">${commits.map(c=>`<div class="${c?'':'zero'}" style="height:${Math.max(4,c/cmax*100)}%"></div>`).join('')}</div></div>`:`<div class="card stat"><div class="lbl">Open tasks in the sprint</div><div class="val num">${list.length-done}<small>${list.length-done===1?'task':'tasks'}</small></div><div class="hint">None overdue</div></div>`}
   </div>
+  ${own?'':'<p class="hint" style="margin-top:10px">Commits, Claude sessions and man-hours on this computer are yours, so they are not shown for other people.</p>'}
   <div class="grid ov-main">
     <div class="card"><div class="card-h">Sprint ${SPRINT.n}<span class="sub">${SPRINT.dates} · 5 working days left</span></div>
       <div class="card-b"><div class="row between" style="margin-bottom:6px"><span>Done ${done}/${list.length}</span><span class="muted">In progress ${n(['prog','review'])} · To do ${n(['todo'])}</span></div><div class="progress"><div style="width:${done/list.length*100}%"></div></div></div>
@@ -1167,34 +1232,35 @@ R.dash = () => `
   <span class="muted">Computed from Notion data + activity in the app · never written back to Notion</span></div>
   <div id="dashArea"></div>`;
 function renderPts(){
-  const hist=[['S20',18],['S21',18],['S22',16],['S23',17],['S24',SPRINT.cap]], hmax=18;
-  const sorted=TASKS.filter(points).sort((a,b)=>points(b)-points(a)), all=TASKS.filter(t=>t.sprint===SPRINT.n).length;
-  const summary=`Sprint ${SPRINT.n} (total ${SPRINT.cap} points)\n\n`+sorted.map(t=>`${t.id}  ${points(t)}  points`).join('\n');
+  const name=who('points'), cap=capOf('points'), done=doneOf('points'), sum=done*2, hist=[['S20',18],['S21',18],['S22',16],['S23',17],['S24',sum,cap]], hmax=18;
+  const pt=new Map(pointsOf('points')), points=t=>pt.get(t), sorted=[...pt.keys()].sort((a,b)=>points(b)-points(a)), all=tasksOf('points').length;
+  const summary=`Sprint ${SPRINT.n}${name&&name!=='Alex'?` · ${name}`:''} (total ${sum} points)\n\n`+sorted.map(t=>`${t.id}  ${points(t)}  points`).join('\n')+'\n\nBreak Down days (no points):\n30/11: no tasks';
   document.getElementById('dashArea').innerHTML=`
-  <div class="row" style="gap:8px;margin-bottom:12px"><button class="btn ghost sm" aria-label="Previous sprint">‹</button><b>Sprint ${SPRINT.n}</b><span class="muted">${SPRINT.dates} · current sprint</span><button class="btn ghost sm" aria-label="Next sprint" disabled style="opacity:.35">›</button></div>
+  <div class="row" style="gap:8px;margin-bottom:12px"><button class="btn ghost sm" aria-label="Previous sprint">‹</button><b>Sprint ${SPRINT.n}</b><span class="muted">${SPRINT.dates} · current sprint</span><button class="btn ghost sm" aria-label="Next sprint" disabled style="opacity:.35">›</button>${name?`<span class="tag accent">${name}</span>`:''}</div>
+  ${name?'':`<p class="hint" style="margin:0 0 12px">Everyone's tasks share the points of your own days here. Pick a person at the top to see that person's points.</p>`}
   <div class="grid g4">
-    <div class="card stat"><div class="lbl">Sprint ${SPRINT.n} points</div><div class="val num">${SPRINT.cap}<small>/ ${SPRINT.cap} pt</small></div><div class="hint">↓ 1 pt vs the previous sprint</div></div>
-    <div class="card stat"><div class="lbl">Sprint capacity</div><div class="val num">${SPRINT.cap}<small>pt</small></div><div class="hint">8 days × 2 · Holiday 1 · BD 1</div></div>
-    <div class="card stat"><div class="lbl">Tasks with points</div><div class="val num">${sorted.length}<small>tasks</small></div><div class="hint">of ${all} tasks</div></div>
-    <div class="card stat"><div class="lbl">Largest task</div><div class="val num">${points(sorted[0])}<small>pt</small></div><div class="hint mono">${sorted[0].id}</div></div>
+    <div class="card stat"><div class="lbl">Sprint ${SPRINT.n} points</div><div class="val num">${sum}<small>/ ${cap} pt</small></div><div class="hint">Up to today: ${done} man-days × 2</div></div>
+    <div class="card stat"><div class="lbl">Whole sprint</div><div class="val num">${cap}<small>pt</small></div><div class="hint">${(PEOPLE[name]||PEOPLE.Alex).days}</div></div>
+    <div class="card stat"><div class="lbl">Tasks with points</div><div class="val num">${sorted.length}<small>${sorted.length===1?"task":"tasks"}</small></div><div class="hint">of ${all} tasks</div></div>
+    <div class="card stat"><div class="lbl">Largest task</div><div class="val num">${sorted.length?points(sorted[0]):'–'}<small>pt</small></div><div class="hint mono">${sorted.length?sorted[0].id:'—'}</div></div>
   </div>
   <div class="grid mt" style="grid-template-columns:minmax(0,1fr) minmax(0,1.5fr);align-items:start">
     <div class="card"><div class="card-h">Points, last 5 sprints</div><div class="card-b">
-      <svg viewBox="0 0 320 170" width="100%">${hist.map(([s,v],i)=>{const bh=v/hmax*115, x=20+i*60; return `<rect x="${x-3}" y="${140-bh}" width="42" height="${bh}" rx="6" fill="none" stroke="var(--faint)" stroke-dasharray="3 3"/><rect x="${x}" y="${140-bh}" width="36" height="${bh}" rx="5" fill="${i===4?'var(--accent)':'var(--panel3)'}"/><text x="${x+18}" y="${132-bh}" text-anchor="middle" font-size="9" fill="var(--text)" font-weight="600">${v}/${v}</text><text x="${x+18}" y="158" text-anchor="middle" font-size="9" fill="var(--muted)">${s}</text>`;}).join('')}</svg>
+      <svg viewBox="0 0 320 170" width="100%">${hist.map(([s,v,c=v],i)=>{const bh=v/hmax*115, ch=c/hmax*115, x=20+i*60; return `<rect x="${x-3}" y="${140-ch}" width="42" height="${ch}" rx="6" fill="none" stroke="var(--faint)" stroke-dasharray="3 3"/><rect x="${x}" y="${140-bh}" width="36" height="${bh}" rx="5" fill="${i===4?'var(--accent)':'var(--panel3)'}"/><text x="${x+18}" y="${132-ch}" text-anchor="middle" font-size="9" fill="var(--text)" font-weight="600">${v}/${c}</text><text x="${x+18}" y="158" text-anchor="middle" font-size="9" fill="var(--muted)">${s}</text>`;}).join('')}</svg>
     </div></div>
     <div class="card"><div class="card-h"><span style="white-space:nowrap">Points per task</span><span class="sub">2 pt a day (half day 1, OT h ÷ 4) split by hours × difficulty · in steps of 0.25 · the current sprint counts only In progress / Review · difficulty from "Difficulty"</span></div>
       <table class="t"><thead><tr><th>Task</th><th class="right">Actual h</th><th class="right">Days</th><th class="right">Difficulty</th><th class="right">Point</th></tr></thead><tbody>
       ${sorted.map(t=>`<tr><td><span class="mono muted">${t.id}</span> ${t.title}</td><td class="right num">${t.hrs}</td><td class="right num">${t.days}</td><td class="right num">${t.diff}</td><td class="right"><span class="tag accent num" style="font-size:var(--fs-sm)">${points(t)} pt</span></td></tr>`).join('')}
       </tbody></table></div>
   </div>
-  <div class="card mt"><div class="card-h">Points summary for your lead<button class="btn ghost sm" id="copyPts" style="margin-left:auto">Copy</button></div><pre class="card-b pts-summary">${summary}</pre></div>`;
+  <div class="card mt"><div class="card-h">Points summary for your lead${name?`<span class="sub">${name}</span>`:''}<button class="btn ghost sm" id="copyPts" style="margin-left:auto">Copy</button></div><pre class="card-b pts-summary">${summary}</pre></div>`;
   document.getElementById('copyPts').onclick=()=>{ try{navigator.clipboard.writeText(summary);}catch(e){} toast('Points summary copied'); };
 }
 INIT.dash = () => {
   renderOverview();
   document.querySelectorAll('#dashTab button').forEach(b=>b.onclick=()=>{
     document.querySelectorAll('#dashTab button').forEach(x=>x.classList.toggle('on',x===b));
-    b.dataset.v==='pts'?renderPts():renderOverview();
+    DASH.tab=b.dataset.v; DASH.tab==='pts'?renderPts():renderOverview(); renderWho();
   });
 };
 
@@ -1243,7 +1309,7 @@ INIT.tg = () => {
     setTimeout(()=>{
       if(v.startsWith('/hours')) add('tg-bot','Dec 2026 to date: 32 h\nNov 2026: 156 h (OT 4)\n\nSprint 24: 16 / 16 pt');
       else if(v.startsWith('/today')) add('tg-bot','📅 14:00 Sprint review\n📅 16:00 1:1\n\n🔨 DEV-142 Rate limit for login API\n🔨 DEV-150 Refresh token rotation');
-      else if(v.startsWith('/tasks')) add('tg-bot',TASKS.filter(t=>t.st==='prog'||t.st==='review').map(t=>`${t.id} · ${ST[t.st].n}\n${t.title}`).join('\n\n'));
+      else if(v.startsWith('/tasks')) add('tg-bot',TASKS.filter(t=>t.who==='Alex').filter(t=>t.st==='prog'||t.st==='review').map(t=>`${t.id} · ${ST[t.st].n}\n${t.title}`).join('\n\n'));
       else add('tg-bot','In this demo try /today, /tasks or /hours');
     },500);};
   document.getElementById('tgSend').onclick=send;

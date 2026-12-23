@@ -33,7 +33,8 @@ edit since the review means going back to step 3.
 - `version` in `apps/desktop/src-tauri/Cargo.toml`, `crates/devhub-core/Cargo.toml` and
   `crates/devhub-testserver/Cargo.toml`, then `cargo metadata --offline > /dev/null` to update
   `Cargo.lock`
-- the version badge in `README.md`
+- the version badge in `README.md`, and the version under the name in the sidebar of
+  `docs/demo.html` (the app itself reads its version from the core)
 - `CHANGELOG.md`: rename **Unreleased** to `X.Y.Z — YYYY-MM-DD`. Write what changed for the
   person using the app, including anything removed.
 

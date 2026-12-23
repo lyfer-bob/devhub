@@ -5,7 +5,7 @@
 **One desktop app for a developer's whole day.**
 API client · Git viewer · Claude Code · Notion tasks · Google Calendar · timesheet and sprint points · Telegram approvals
 
-[![Version](https://img.shields.io/badge/version-1.0.0-6C5CE7)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.1.0-6C5CE7)](CHANGELOG.md)
 ![macOS](https://img.shields.io/badge/macOS-12%2B-000000?logo=apple&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white)
 ![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)
@@ -40,7 +40,7 @@ stays on your computer and your tokens stay in the OS keychain.
 | 🔌  | **API client**   | Postman v2.1 and OpenAPI 3 import, environments, search across collections, pre-request/test scripts in a sandbox.                                                                                                                                |
 | 🌿  | **Git viewer**   | Commit graph that stays smooth on 50k commits, side-by-side diffs, blame, file history, branch compare.                                                                                                                                           |
 | 🤖  | **Claude Code**  | Claude Agent SDK sessions per project, `auto` permission mode with deny rules that read the real shell commands, undo points before git commands, attachments, find in a session, a model and effort picker, running commands with a Stop button. |
-| ✅  | **Tasks**        | Your Notion database as board, table or calendar; open a task and start a Claude session on its branch in one click.                                                                                                                              |
+| ✅  | **Tasks**        | Your Notion database as board, table or calendar; filter by person; open a task and start a Claude session on its branch in one click.                                                                                                            |
 | 📅  | **Calendar**     | Google Calendar (read-only) with one-click Meet links, the next meeting in the top bar and a reminder 5 minutes before.                                                                                                                           |
 | ⏱️  | **Timesheet**    | 8 h a day split across your tasks from commits, Claude sessions and status changes; leave and holidays; Excel/CSV export.                                                                                                                         |
 | 📊  | **Dashboard**    | Week, month and sprint overview, sprint points from hours × difficulty ([rules](docs/POINTS.md)), a copy-ready summary.                                                                                                                           |

@@ -8,15 +8,17 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
+use jiff::{Timestamp, ZonedDateTime};
 use indexmap::IndexMap;
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::time::Instant;
 
+use crate::dates::{self, parse_day};
 use crate::http::Body;
 use crate::notion::types::{
+    NotionUser,
     passes_filter, prop_text, FilterCond, PropValue, PropertyMeta, Task, TaskFilter, TaskMapping,
 };
 use crate::notion::Notion;
@@ -73,28 +75,22 @@ pub struct Dashboard {
     board: Mutex<Option<(i64, std::sync::Arc<Board>)>>,
     /// The app scans in the background (see `start_background`), so pages never wait for it.
     background: std::sync::atomic::AtomicBool,
+    /// Held while the board is parsed, so requests that arrive together share one parse.
+    parsing: tokio::sync::Mutex<()>,
     /// Tests: calendar state to use instead of the Google cache.
     #[doc(hidden)]
     pub test_calendar: Mutex<Option<Value>>,
 }
 
 /// "Now" in local time (DEVHUB_TODAY pins the date in tests and E2E, at noon).
-fn now_local() -> DateTime<Local> {
+fn now_local() -> ZonedDateTime {
     if let Ok(d) = std::env::var("DEVHUB_TODAY") {
-        if let Some(t) = NaiveDate::parse_from_str(&d, "%Y-%m-%d")
-            .ok()
-            .and_then(|d| d.and_hms_opt(12, 0, 0))
-        {
-            if let Some(l) = Local.from_local_datetime(&t).earliest() {
-                return l;
-            }
+        let noon = parse_day(&d).map(|d| d.at(12, 0, 0, 0));
+        if let Some(t) = noon.and_then(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()).ok()) {
+            return t;
         }
     }
-    Local::now()
-}
-
-fn local_day(t: DateTime<Local>) -> String {
-    t.format("%Y-%m-%d").to_string()
+    dates::now_local()
 }
 
 fn ci(re: &str) -> Regex {
@@ -112,13 +108,18 @@ struct Board {
 }
 
 async fn board(core: &Core) -> R<Option<std::sync::Arc<Board>>> {
-    let gen: i64 = core.db.conn().query_row("SELECT n FROM board_gen WHERE id = 1", [], |r| r.get(0)).unwrap_or(-1);
-    if gen >= 0 {
-        if let Some((g, b)) = core.dashboard.board.lock().unwrap().as_ref() {
-            if *g == gen {
-                return Ok(Some(b.clone()));
-            }
-        }
+    let gen_now = || core.db.conn().query_row("SELECT n FROM board_gen WHERE id = 1", [], |r| r.get(0)).unwrap_or(-1i64);
+    let cached = |gen: i64| match core.dashboard.board.lock().unwrap().as_ref() {
+        Some((g, b)) if gen >= 0 && *g == gen => Some(b.clone()),
+        _ => None,
+    };
+    if let Some(b) = cached(gen_now()) {
+        return Ok(Some(b));
+    }
+    let _parsing = core.dashboard.parsing.lock().await;
+    let gen = gen_now();
+    if let Some(b) = cached(gen) {
+        return Ok(Some(b));
     }
     let Some(b) = parse_board(core).await? else {
         return Ok(None);
@@ -149,15 +150,18 @@ fn option_of(t: &Task, prop: Option<&String>) -> Option<(String, String)> {
 }
 
 /// The Tasks view filter minus its status condition (so moving a task to Done is still seen).
-fn sprint_filter(b: &Board) -> Option<TaskFilter> {
+/// `any_person` also drops its Assignee condition: the person filter decides that instead.
+fn sprint_filter(b: &Board, any_person: bool) -> Option<TaskFilter> {
     let f = b.filter.as_ref().filter(|f| f.on)?;
     let status = b.mapping.tasks.status.as_deref();
+    let assignee = b.mapping.tasks.assignee.as_deref().filter(|_| any_person);
     Some(TaskFilter {
         on: true,
         conds: f
             .conds
             .iter()
             .filter(|c| !matches!(c, FilterCond::Option { prop_id, .. } if Some(prop_id.as_str()) == status))
+            .filter(|c| !matches!(c, FilterCond::Person { prop_id, .. } if Some(prop_id.as_str()) == assignee))
             .cloned()
             .collect(),
     })
@@ -185,11 +189,22 @@ fn bd_keywords(core: &Core) -> Vec<String> {
 /// The user's Notion user ids: people picked in the Tasks filter (e.g. Assignee = me), plus
 /// workspace users whose name matches a leave name ("Alex").
 fn my_notion_ids(core: &Core, b: &Board) -> HashSet<String> {
-    let mut ids = HashSet::new();
+    let mut ids = named_as_me(core, b);
     for c in b.filter.iter().flat_map(|f| f.conds.iter()) {
         if let FilterCond::Person { user_ids, .. } = c {
             ids.extend(user_ids.iter().cloned());
         }
+    }
+    ids
+}
+
+/// The Notion user the user said they are ("This is me"), else the workspace users whose name
+/// matches one of their leave names.
+fn named_as_me(core: &Core, b: &Board) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    let said = core.db.setting("personFilter").ok().flatten();
+    if let Some(id) = said.as_ref().and_then(|v| v["me"].as_str()) {
+        return HashSet::from([id.to_string()]);
     }
     let names: Vec<String> = leave_names(core).iter().map(|n| n.to_lowercase()).collect();
     if !names.is_empty() {
@@ -212,18 +227,154 @@ fn my_notion_ids(core: &Core, b: &Board) -> HashSet<String> {
 
 /// Tasks assigned to the user (None = unknown who the user is, or no assignee mapping).
 fn my_task_ids(core: &Core, b: &Board) -> Option<HashSet<String>> {
-    let prop = b.mapping.tasks.assignee.as_ref()?;
+    b.mapping.tasks.assignee.as_ref()?;
     let me = my_notion_ids(core, b);
     if me.is_empty() {
         return None;
     }
-    Some(
-        b.tasks
-            .iter()
-            .filter(|t| matches!(t.props.get(prop), Some(PropValue::People { people }) if people.iter().any(|u| me.contains(&u.id))))
-            .map(|t| t.id.clone())
-            .collect(),
-    )
+    Some(assigned_to(b, &me))
+}
+
+/// The people in a task's Assignee property.
+fn assignees<'a>(b: &Board, t: &'a Task) -> &'a [NotionUser] {
+    match b.mapping.tasks.assignee.as_ref().and_then(|p| t.props.get(p)) {
+        Some(PropValue::People { people }) => people,
+        _ => &[],
+    }
+}
+
+fn assigned_to(b: &Board, ids: &HashSet<String>) -> HashSet<String> {
+    b.tasks
+        .iter()
+        .filter(|t| assignees(b, t).iter().any(|u| ids.contains(&u.id)))
+        .map(|t| t.id.clone())
+        .collect()
+}
+
+/// The people the saved Tasks filter narrows the Assignee to.
+fn filter_people(b: &Board) -> HashSet<String> {
+    let assignee = b.mapping.tasks.assignee.as_ref();
+    let conds = b.filter.iter().filter(|f| f.on && assignee.is_some()).flat_map(|f| &f.conds);
+    conds
+        .filter_map(|c| match c {
+            FilterCond::Person { prop_id, user_ids } if Some(prop_id) == assignee => Some(user_ids),
+            _ => None,
+        })
+        .flatten()
+        .cloned()
+        .collect()
+}
+
+/// The person filter of a request (`?person=`).
+enum Pick {
+    /// Never chosen: the user's own days, tasks of the people the Tasks filter names (if any).
+    Unset,
+    Everyone,
+    /// A Notion user id.
+    Person(String),
+}
+
+impl Pick {
+    fn parse(v: Option<&String>) -> R<Self> {
+        match v.map(String::as_str) {
+            None | Some("") => Ok(Self::Unset),
+            Some("everyone") => Ok(Self::Everyone),
+            Some(id) if id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') => Ok(Self::Person(id.into())),
+            Some(_) => Err(DashError::bad("person: a Notion user id")),
+        }
+    }
+}
+
+/// Whose tasks and days a page shows. Commits, Claude sessions, manual hours and the calendar on
+/// this computer are the user's own, so they never count for another person.
+struct Who {
+    person: Option<NotionUser>,
+    everyone: bool,
+    /// The user (or nobody picked): their own activity counts.
+    own: bool,
+    /// Notion ids whose leave rows count.
+    ids: HashSet<String>,
+    /// Only these tasks count (`None`: everyone's).
+    tasks: Option<HashSet<String>>,
+}
+
+impl Who {
+    fn new(core: &Core, b: &Board, pick: &Pick) -> Self {
+        let id = match pick {
+            Pick::Person(id) if b.mapping.tasks.assignee.is_some() => Some(id),
+            _ => None,
+        };
+        let Some(id) = id else {
+            let everyone = matches!(pick, Pick::Everyone);
+            let named = if everyone { HashSet::new() } else { filter_people(b) };
+            return Self {
+                person: None,
+                everyone,
+                own: true,
+                ids: my_notion_ids(core, b),
+                tasks: (!named.is_empty()).then(|| assigned_to(b, &named)),
+            };
+        };
+        // The user's name (from the leave names) says best who they are; the Tasks filter may hold
+        // several people.
+        let mut me = named_as_me(core, b);
+        if me.is_empty() {
+            me = my_notion_ids(core, b);
+        }
+        let ids = HashSet::from([id.clone()]);
+        let name = b.tasks.iter().flat_map(|t| assignees(b, t)).find(|u| u.id == *id).map(|u| u.name.clone());
+        Self {
+            person: Some(NotionUser { id: id.clone(), name: name.unwrap_or_default() }),
+            everyone: false,
+            // While nobody is known to be the user, their work is not credited to a guess.
+            own: me.contains(id),
+            tasks: Some(assigned_to(b, &ids)),
+            ids,
+        }
+    }
+
+    fn has(&self, task: &str) -> bool {
+        self.tasks.as_ref().is_none_or(|t| t.contains(task))
+    }
+
+    /// Names to look for in the titles of leave events: the full name and the first name.
+    fn names(&self) -> Vec<String> {
+        let Some(p) = &self.person else { return vec![] };
+        let first = p.name.split_whitespace().next().unwrap_or("");
+        let mut out = vec![p.name.trim().to_string()];
+        if first.chars().count() >= 2 && first != out[0] {
+            out.push(first.into());
+        }
+        out.retain(|n| !n.is_empty());
+        out
+    }
+}
+
+/// Everyone with a task assigned to them, for the person filter: the user first, then by name.
+async fn people(core: &Core) -> R<Value> {
+    let Some(b) = board(core).await? else {
+        return Err(DashError(404, no_mapping().into()));
+    };
+    let mut seen: HashMap<&str, &str> = HashMap::new();
+    for u in b.tasks.iter().flat_map(|t| assignees(&b, t)) {
+        seen.insert(&u.id, &u.name);
+    }
+    let mut me = named_as_me(core, &b);
+    if me.is_empty() {
+        me = my_notion_ids(core, &b);
+    }
+    let mut list: Vec<(bool, String, &str, &str)> =
+        seen.into_iter().map(|(id, name)| (!me.contains(id), name.to_lowercase(), id, name)).collect();
+    list.sort();
+    let assignee = b.mapping.tasks.assignee.as_ref();
+    // People the saved Tasks filter already narrows to (shown until a person is picked).
+    let named = filter_people(&b);
+    let filtered: Vec<&str> = list.iter().filter(|p| named.contains(p.2)).map(|p| p.3).collect();
+    Ok(json!({
+        "property": assignee.and_then(|id| b.schema.iter().find(|p| &p.id == id)).map(|p| &p.name),
+        "people": list.iter().map(|(other, _, id, name)| json!({ "id": id, "name": name, "me": !other })).collect::<Vec<_>>(),
+        "filtered": filtered,
+    }))
 }
 
 fn log(core: &Core, date: &str, page: &str, kind: &str, r: &str) -> R<()> {
@@ -256,7 +407,8 @@ fn log_all<'a>(
 }
 
 /// After each Notion sync: log status changes, and mark tasks that are in an "In progress"-group
-/// status today. Only the user's sprint tasks count as activity.
+/// status today. Only the user's sprint tasks count as their activity; the rest of the sprint is
+/// kept apart (`their-…`) for the person filter.
 pub async fn snapshot(core: &Core) -> R<()> {
     let Some(b) = board(core).await? else {
         return Ok(());
@@ -291,29 +443,50 @@ pub async fn snapshot(core: &Core) -> R<()> {
             .collect::<Result<_, _>>()?;
         rows
     };
-    let sprint = sprint_filter(&b);
+    let sprint = sprint_filter(&b, false);
+    let team = sprint_filter(&b, true);
     let mine = my_task_ids(core, &b);
+    let mut moved: Vec<(&str, Option<String>)> = vec![];
+    let mut rows: HashMap<&str, Vec<(&str, String)>> = HashMap::new(); // kind → (page, ref)
     for t in &b.tasks {
-        let counts = match &sprint {
-            Some(f) => passes_filter(t, Some(f), &b.related),
-            None => mine.as_ref().is_none_or(|m| m.contains(&t.id)),
-        };
         let opt = option_of(t, Some(&status)).map(|o| o.0);
-        if prev.get(&t.id) != Some(&opt) {
-            if counts && prev.contains_key(&t.id) {
-                if let Some(o) = &opt {
-                    log(core, &today, &t.id, "status", o)?;
+        let changed = prev.get(&t.id) != Some(&opt);
+        let is_active = opt.as_ref().is_some_and(|o| active.contains(o));
+        if changed || is_active {
+            let in_team = passes_filter(t, team.as_ref(), &b.related);
+            let counts = match &sprint {
+                Some(f) => in_team && passes_filter(t, Some(f), &b.related),
+                None => mine.as_ref().is_none_or(|m| m.contains(&t.id)),
+            };
+            if in_team {
+                if let Some(o) = opt.clone().filter(|_| changed && prev.contains_key(&t.id)) {
+                    rows.entry(if counts { "status" } else { "their-status" }).or_default().push((&t.id, o));
+                }
+                if is_active {
+                    rows.entry(if counts { "active" } else { "their-active" }).or_default().push((&t.id, "in-progress".into()));
                 }
             }
-            core.db.conn().execute(
+        }
+        if changed {
+            moved.push((&t.id, opt));
+        }
+    }
+    let c = core.db.conn();
+    for (kind, list) in &rows {
+        log_all(&c, kind, list.iter().map(|(p, r)| (today.as_str(), *p, r.as_str())))?;
+    }
+    if !moved.is_empty() {
+        let tx = c.unchecked_transaction()?;
+        {
+            let mut put = tx.prepare(
                 "INSERT INTO task_status (page_id, option_id, since) VALUES (?1, ?2, ?3)
                  ON CONFLICT(page_id) DO UPDATE SET option_id = excluded.option_id, since = excluded.since",
-                (&t.id, &opt, &today),
             )?;
+            for (page, opt) in &moved {
+                put.execute((page, opt, &today))?;
+            }
         }
-        if counts && opt.as_ref().is_some_and(|o| active.contains(o)) {
-            log(core, &today, &t.id, "active", "in-progress")?;
-        }
+        tx.commit()?;
     }
     Ok(())
 }
@@ -323,10 +496,7 @@ pub async fn snapshot(core: &Core) -> R<()> {
 static TASK_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([A-Z][A-Z0-9]*-\d+)").unwrap());
 
 fn ms_day(ms: f64) -> Option<String> {
-    Local
-        .timestamp_millis_opt(ms as i64)
-        .single()
-        .map(local_day)
+    Timestamp::from_millisecond(ms as i64).ok().map(dates::day_of)
 }
 
 /// Prompt days of a session's transcript, re-read only when the file changes.
@@ -455,8 +625,8 @@ async fn do_scan(core: &Core) -> R<()> {
     for r in crate::git::Registry::list(&core.db).unwrap_or_default() {
         folders.insert(r.path, ());
     }
-    let since = now_local() - chrono::Duration::days(120);
-    let since_iso = since.to_rfc3339();
+    let since = dates::plus_ms(now_local().timestamp(), -120 * 86_400_000);
+    let since_iso = since.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     // Only the user's own commits: author name (git user.name) or email (user.email) must match.
     let mut found: HashSet<(String, String, String)> = HashSet::new(); // (date, page id, sha)
     for dir in folders.keys() {
@@ -522,10 +692,10 @@ async fn do_scan(core: &Core) -> R<()> {
                     if !mine {
                         continue;
                     }
-                    let Ok(t) = DateTime::parse_from_rfc3339(at) else {
+                    let Some(t) = dates::parse_instant(at) else {
                         continue;
                     };
-                    let day = local_day(t.with_timezone(&Local));
+                    let day = dates::day_of(t);
                     found.insert((day, page.clone(), sha.to_string()));
                 }
             }
@@ -535,7 +705,7 @@ async fn do_scan(core: &Core) -> R<()> {
         let _ = res; // a broken repo must not break the dashboard
     }
     // Drop commits logged earlier that are not the user's (older versions logged everyone's).
-    let since_day = local_day(since);
+    let since_day = dates::day_of(since);
     {
         let c = core.db.conn();
         log_all(&c, "commit", found.iter().map(|(d, p, sha)| (d.as_str(), p.as_str(), sha.as_str())))?;
@@ -728,7 +898,7 @@ fn join_names(list: &[Option<&PropertyMeta>]) -> String {
 }
 
 /// Leave / holidays / OT from the mapped Notion data sources (properties detected by type/name).
-async fn notion_days(core: &Core, b: &Board) -> NotionDays {
+async fn notion_days(core: &Core, b: &Board, who: &Who) -> NotionDays {
     let mut out = NotionDays::default();
     let m = &b.mapping;
     if let Some(ds) = &m.leave {
@@ -753,7 +923,7 @@ async fn notion_days(core: &Core, b: &Board) -> NotionDays {
         let peoples = of_type(&schema, &["people"]);
         let people = named(&peoples, "person|people|who|employee|staff|member|ผู้|ชื่อ|คน")
             .or(peoples.first().copied());
-        let me = my_notion_ids(core, b);
+        let me = &who.ids;
         out.leave_src = Some(join_names(&[date, type_prop, half_prop, people]));
         let half_re = ci("half|ครึ่ง|morning|afternoon|เช้า|บ่าย");
         let company_re = ci("holiday|วันหยุด|outing|เที่ยว");
@@ -774,7 +944,7 @@ async fn notion_days(core: &Core, b: &Board) -> NotionDays {
                 Some(PropValue::Checkbox { checkbox }) => *checkbox,
                 v => half_re.is_match(&prop_text(v)),
             };
-            let who: Vec<&str> = match people.and_then(|x| p.props.get(&x.id)) {
+            let on_row: Vec<&str> = match people.and_then(|x| p.props.get(&x.id)) {
                 Some(PropValue::People { people }) => {
                     people.iter().map(|u| u.id.as_str()).collect()
                 }
@@ -783,11 +953,15 @@ async fn notion_days(core: &Core, b: &Board) -> NotionDays {
             // Company-wide days (holiday, outing) apply to everyone listed or to nobody in particular.
             let company = company_re.is_match(&kind);
             // Until we know who the user is, keep every row (a personal leave database).
-            if !me.is_empty() && !company && !who.is_empty() && !who.iter().any(|u| me.contains(*u))
+            if !me.is_empty() && !company && !on_row.is_empty() && !on_row.iter().any(|u| me.contains(*u))
             {
                 continue;
             }
-            if !me.is_empty() && who.is_empty() && people.is_some() && !company {
+            // A database without people is the user's own.
+            if !company && people.is_none() && !who.own {
+                continue;
+            }
+            if !me.is_empty() && on_row.is_empty() && people.is_some() && !company {
                 continue;
             }
             for day in date.map(|d| expand(p.props.get(&d.id))).unwrap_or_default() {
@@ -827,6 +1001,8 @@ async fn notion_days(core: &Core, b: &Board) -> NotionDays {
         let rel = of_type(&schema, &["relation"])
             .into_iter()
             .find(|p| p.relation_to.as_deref() == Some(m.tasks.data_source_id.as_str()));
+        let peoples = of_type(&schema, &["people"]);
+        let people = named(&peoples, "person|people|who|employee|staff|member|ผู้|ชื่อ|คน").or(peoples.first().copied());
         out.ot_src = Some(join_names(&[date, hours, rel]));
         for p in Notion::pages_of(core, Some(ds)).unwrap_or_default() {
             let h: f64 = hours
@@ -837,6 +1013,16 @@ async fn notion_days(core: &Core, b: &Board) -> NotionDays {
                 Some(PropValue::Relation { ids }) => ids.first().cloned(),
                 _ => None,
             };
+            // Another person's OT: rows with their name, or on a task of theirs.
+            if !who.own {
+                let theirs = match people.and_then(|x| p.props.get(&x.id)) {
+                    Some(PropValue::People { people }) if !people.is_empty() => people.iter().any(|u| who.ids.contains(&u.id)),
+                    _ => page_id.as_deref().is_some_and(|id| who.has(id)),
+                };
+                if !theirs {
+                    continue;
+                }
+            }
             for day in date
                 .map(|d| expand(p.props.get(&d.id)))
                 .unwrap_or_default()
@@ -882,7 +1068,7 @@ fn to_leave(v: &Value) -> Option<Leave> {
 /// Days read from the calendar: the user's leave and BD meetings. Kept per date in settings,
 /// because the calendar cache only covers a sliding window: dates inside it are refreshed,
 /// older ones stay.
-fn calendar_days(core: &Core) -> R<CalDays> {
+fn calendar_days(core: &Core, who: &Who) -> R<CalDays> {
     let stored_leave = stored_map(core, CAL_LEAVE_KEY);
     let stored_bd = stored_map(core, CAL_BD_KEY);
     let st = core
@@ -904,12 +1090,16 @@ fn calendar_days(core: &Core) -> R<CalDays> {
             .collect(),
     };
     if st["connected"] != true {
-        return Ok(read(&stored_leave, &stored_bd));
+        let mut c = read(&stored_leave, &stored_bd);
+        if !who.own {
+            c.leave.clear();
+        }
+        return Ok(c);
     }
-    let now = now_local();
-    let ms = |d: i64| chrono::Duration::milliseconds(d);
-    let from = local_day(now - ms(crate::google::BACK_MS) + chrono::Duration::days(1));
-    let to = local_day(now + ms(crate::google::AHEAD_MS) - chrono::Duration::days(1));
+    const DAY_MS: i64 = 86_400_000;
+    let now = now_local().timestamp();
+    let from = dates::day_of(dates::plus_ms(now, DAY_MS - crate::google::BACK_MS));
+    let to = dates::day_of(dates::plus_ms(now, crate::google::AHEAD_MS - DAY_MS));
     let events = st["events"].as_array().cloned().unwrap_or_default();
     let me = leave::Me {
         emails: st["account"]
@@ -917,6 +1107,7 @@ fn calendar_days(core: &Core) -> R<CalDays> {
             .map(|a| vec![a.to_string()])
             .unwrap_or_default(),
         names: leave_names(core),
+        titles_only: false,
     };
     let found_leave: Vec<(String, Value)> = leave::calendar_leave(&events, &me)
         .into_iter()
@@ -949,15 +1140,22 @@ fn calendar_days(core: &Core) -> R<CalDays> {
     };
     let l = merge(CAL_LEAVE_KEY, &stored_leave, found_leave)?;
     let b = merge(CAL_BD_KEY, &stored_bd, found_bd)?;
-    Ok(CalDays {
-        on: true,
-        ..read(&l, &b)
-    })
+    let mut out = CalDays { on: true, ..read(&l, &b) };
+    if !who.own {
+        // Another person's leave: only events with their name in the title.
+        let them = leave::Me { emails: vec![], names: who.names(), titles_only: true };
+        out.leave = leave::calendar_leave(&events, &them)
+            .into_iter()
+            .map(|(d, l)| (d, Leave { kind: l.kind, half: l.half }))
+            .collect();
+    }
+    Ok(out)
 }
 
 struct Days {
     days: Vec<TsDay>,
     board: std::sync::Arc<Board>,
+    who: Who,
     /// Per task: commits, distinct Claude sessions.
     counts: HashMap<String, (usize, HashSet<String>)>,
     tasks: IndexMap<String, TaskInfo>,
@@ -972,7 +1170,7 @@ fn weight(kind: &str) -> f64 {
     }
 }
 
-async fn days(core: &Core, from: &str, to: &str) -> R<Days> {
+async fn days(core: &Core, from: &str, to: &str, pick: &Pick) -> R<Days> {
     if board(core).await?.is_none() {
         return Err(DashError(404, no_mapping().into()));
     }
@@ -990,6 +1188,7 @@ async fn days(core: &Core, from: &str, to: &str) -> R<Days> {
     let b = board(core)
         .await?
         .ok_or_else(|| DashError(404, no_mapping().into()))?;
+    let who = Who::new(core, &b, pick);
     let projects = load_projects(core, &b).await;
     let tasks = task_infos(&b, &projects);
     let rows: Vec<(String, String, String, String)> = {
@@ -1008,15 +1207,19 @@ async fn days(core: &Core, from: &str, to: &str) -> R<Days> {
     let mut counts: HashMap<String, (usize, HashSet<String>)> = HashMap::new();
     // Status / in-progress marks count only for the user's own tasks; commits (by the user's git
     // identity) and sessions always count.
-    let mine = my_task_ids(core, &b);
+    let mine = match &who.tasks {
+        Some(t) if who.person.is_some() => Some(t.clone()),
+        _ => my_task_ids(core, &b),
+    };
     for (date, page, kind, r) in rows {
         if !tasks.contains_key(&page) {
             continue;
         }
-        if let Some(m) = &mine {
-            if (kind == "status" || kind == "active") && !m.contains(&page) {
-                continue;
-            }
+        let from_status = matches!(kind.as_str(), "status" | "active");
+        // Another person: only what Notion shows of their tasks. The user: never the others' marks.
+        let known = if who.own { !kind.starts_with("their-") } else { from_status || kind.starts_with("their-") };
+        if !known || ((from_status || !who.own) && mine.as_ref().is_some_and(|m| !m.contains(&page))) {
+            continue;
         }
         *weights
             .entry(date)
@@ -1031,15 +1234,17 @@ async fn days(core: &Core, from: &str, to: &str) -> R<Days> {
             c.1.insert(r);
         }
     }
-    let mut notion = notion_days(core, &b).await;
-    let cal = calendar_days(core)?;
+    let mut notion = notion_days(core, &b, &who).await;
+    let cal = calendar_days(core, &who)?;
     if cal.on {
         notion.leave_src = Some(match notion.leave_src.take().filter(|s| !s.is_empty()) {
             Some(s) => format!("{s} + Google Calendar"),
             None => "Google Calendar".into(),
         });
     }
-    let overrides: HashMap<String, Vec<TsRecord>> = {
+    let overrides: HashMap<String, Vec<TsRecord>> = if !who.own {
+        HashMap::new()
+    } else {
         let c = core.db.conn();
         let mut st =
             c.prepare("SELECT date, records FROM ts_overrides WHERE date >= ?1 AND date <= ?2")?;
@@ -1070,6 +1275,7 @@ async fn days(core: &Core, from: &str, to: &str) -> R<Days> {
     Ok(Days {
         days,
         board: b,
+        who,
         counts,
         tasks,
         notion,
@@ -1088,16 +1294,9 @@ fn month_range(month: &str) -> R<(String, String)> {
     if !ok {
         return Err(DashError::bad(crate::i18n::t("Invalid month", "เดือนไม่ถูกต้อง")));
     }
-    let first = NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d")
-        .map_err(|_| DashError::bad(crate::i18n::t("Invalid month", "เดือนไม่ถูกต้อง")))?;
-    let next = if first.month() == 12 {
-        NaiveDate::from_ymd_opt(first.year() + 1, 1, 1)
-    } else {
-        NaiveDate::from_ymd_opt(first.year(), first.month() + 1, 1)
-    }
-    .unwrap();
-    let last = next.pred_opt().unwrap();
-    Ok((format!("{month}-01"), last.format("%Y-%m-%d").to_string()))
+    let first = parse_day(&format!("{month}-01"))
+        .ok_or_else(|| DashError::bad(crate::i18n::t("Invalid month", "เดือนไม่ถูกต้อง")))?;
+    Ok((first.to_string(), first.last_of_month().to_string()))
 }
 
 struct Timesheet {
@@ -1107,9 +1306,9 @@ struct Timesheet {
     extra: Days,
 }
 
-async fn timesheet(core: &Core, month: &str) -> R<Timesheet> {
+async fn timesheet(core: &Core, month: &str, pick: &Pick) -> R<Timesheet> {
     let (from, to) = month_range(month)?;
-    let mut d = days(core, &from, &to).await?;
+    let mut d = days(core, &from, &to, pick).await?;
     let list = std::mem::take(&mut d.days);
     let summary = summarize(&list);
     let json = json!({
@@ -1170,7 +1369,7 @@ fn set_leave_names(core: &Core, names: Vec<String>) -> R<Vec<String>> {
 }
 
 async fn export(core: &Core, month: &str, xlsx: bool) -> R<Response> {
-    let ts = timesheet(core, month).await?;
+    let ts = timesheet(core, month, &Pick::Unset).await?;
     let rows = export_rows(&ts.days);
     let disp = format!(
         "attachment; filename=\"timesheet-{month}.{}\"",
@@ -1266,7 +1465,7 @@ fn notion_sprints<'a>(related: impl Iterator<Item = &'a Task>, mut cfg: PointsCo
     let Some(i) = list.iter().rposition(|(s, _)| s.as_str() <= today) else {
         return cfg;
     };
-    let gap = |a: &str, b: &str| -> Option<i64> { Some((parse_day(b)? - parse_day(a)?).num_days()) };
+    let gap = |a: &str, b: &str| -> Option<i64> { Some(dates::days_since_epoch(parse_day(b)?) - dates::days_since_epoch(parse_day(a)?)) };
     let len = if i > 0 {
         gap(&list[i - 1].0, &list[i].0)
     } else {
@@ -1307,12 +1506,32 @@ pub(crate) fn points_config(db: &crate::db::Db) -> PointsConfig {
         .unwrap_or_default()
 }
 
-async fn points(core: &Core, offset: i64) -> R<Value> {
+/// A sprint starts with its Break Down day. The calendar says which day that is; a sprint without
+/// one there has it on its first weekday (which stays a holiday or a leave day if it is one).
+fn first_day_is_break_down(days: &mut [TsDay], cfg: &PointsConfig) {
+    let has_bd: HashSet<i64> = days
+        .iter()
+        .filter(|d| d.kind == "bd" || d.bd == Some(true))
+        .map(|d| sprint_of(&d.date, cfg).number)
+        .collect();
+    let mut seen = HashSet::new();
+    for d in days.iter_mut().filter(|d| (1..=5).contains(&d.dow)) {
+        let n = sprint_of(&d.date, cfg).number;
+        if seen.insert(n) && !has_bd.contains(&n) && !matches!(d.kind, "leave" | "holiday") {
+            d.kind = "bd";
+            d.records.clear();
+        }
+    }
+}
+
+async fn points(core: &Core, offset: i64, pick: &Pick) -> R<Value> {
     let (cfg, from_notion) = sprint_config(core).await?;
-    let cur = sprint_of(&crate::local_today(), &cfg);
+    let today = crate::local_today();
+    let cur = sprint_of(&today, &cfg);
     let target = sprint_of(&add_days(&cur.start, offset * cfg.sprint_days), &cfg);
     let first = sprint_of(&add_days(&target.start, -4 * cfg.sprint_days), &cfg);
-    let d = days(core, &first.start, &target.end).await?;
+    let mut d = days(core, &first.start, &target.end, pick).await?;
+    first_day_is_break_down(&mut d.days, &cfg);
     let m = &d.board.mapping;
     let diff_meta = m
         .tasks
@@ -1376,7 +1595,8 @@ async fn points(core: &Core, offset: i64) -> R<Value> {
     let status_ok = |t: &Task| -> bool {
         !status_known || option_of(t, status_prop).is_some_and(|(_, n)| wanted.contains(&n.to_lowercase()))
     };
-    let counts = |t: &Task, n: i64| in_sprint(t, n) && (n != cur.number || status_ok(t));
+    // With a person picked, only their tasks.
+    let counts = |t: &Task, n: i64| d.who.has(&t.id) && in_sprint(t, n) && (n != cur.number || status_ok(t));
     let mut diffs: HashMap<&str, Difficulty> = HashMap::new();
 
     // Each day is worth its timesheet hours at `dayPoints` per 8 h (full day 2, half day 1, OT
@@ -1393,7 +1613,11 @@ async fn points(core: &Core, offset: i64) -> R<Value> {
     struct Cap {
         normal: f64,
         ot: f64,
-        /// Points of days with no counted task (worked days, and days still ahead).
+        /// Points of the days up to today: what the sprint is worth so far.
+        so_far: f64,
+        days_so_far: usize,
+        half_so_far: usize,
+        /// Points of days so far with no counted task.
         unassigned: f64,
         full: usize,
         half: usize,
@@ -1419,6 +1643,14 @@ async fn points(core: &Core, offset: i64) -> R<Value> {
                 _ => {}
             }
         }
+        // Points are for days that have been worked: a day still ahead only adds to the capacity.
+        if day.date > today {
+            continue;
+        }
+        c.so_far += normal + ot;
+        if normal > 0.0 {
+            if day.kind == "half" { c.half_so_far += 1 } else { c.days_so_far += 1 }
+        }
         // The day is worth what it can hold (2, half day 1, + OT); the counted tasks that have
         // hours that day share it. Otherwise it goes to the sprint's pool (below).
         let budget = normal + ot;
@@ -1441,7 +1673,7 @@ async fn points(core: &Core, offset: i64) -> R<Value> {
         }
         let parts = split_points(budget, &weights);
         let jn = crate::export::js_num;
-        let date = parse_day(&day.date).map(|t| t.format("%d/%m").to_string()).unwrap_or_default();
+        let date = parse_day(&day.date).map(|t| t.strftime("%d/%m").to_string()).unwrap_or_default();
         for (((p, h), w), pts) in hours.iter().zip(&weights).zip(&parts) {
             let a = acc.entry((sprint, p)).or_default();
             a.hours += h;
@@ -1463,9 +1695,8 @@ async fn points(core: &Core, offset: i64) -> R<Value> {
             });
         }
     }
-    // The pool (days without hours on a counted task, and days ahead) goes to the sprint's
-    // counted tasks by hours × difficulty over the whole sprint, so the sprint adds up to what
-    // it can hold. Counted tasks: Notion's sprint members (status filter for the current one),
+    // The pool (days so far without hours on a counted task) goes to the sprint's counted tasks by
+    // hours × difficulty over the whole sprint, so the sprint adds up to its days so far. Counted tasks: Notion's sprint members (status filter for the current one),
     // else the ones with hours in it.
     let jn = crate::export::js_num;
     let numbers: Vec<i64> = caps.keys().copied().collect();
@@ -1499,8 +1730,8 @@ async fn points(core: &Core, offset: i64) -> R<Value> {
             let a = acc.entry((n, p)).or_default();
             a.points += pts;
             a.why.push(crate::tr!(
-                "Sprint days without hours on a task, and days still ahead ({} points), shared by hours × difficulty over the whole sprint: {} of {} → {} points",
-                "วันที่ไม่มีชั่วโมงของ task ใน sprint และวันที่ยังไม่ถึง ({} point) แบ่งตามชั่วโมง × ความยากทั้ง sprint: {} จาก {} → {} point",
+                "Sprint days without hours on a task ({} points), shared by hours × difficulty over the whole sprint: {} of {} → {} points",
+                "วันที่ไม่มีชั่วโมงของ task ใน sprint ({} point) แบ่งตามชั่วโมง × ความยากทั้ง sprint: {} จาก {} → {} point",
                 jn(pool),
                 jn(*w),
                 jn(weights.iter().sum::<f64>()),
@@ -1516,6 +1747,7 @@ async fn points(core: &Core, offset: i64) -> R<Value> {
         json!({
             "points": f(|c| c.normal + c.ot), "normal": f(|c| c.normal), "ot": f(|c| c.ot),
             "unassigned": f(|c| c.unassigned),
+            "soFar": f(|c| c.so_far), "daysSoFar": u(|c| c.days_so_far), "halfDaysSoFar": u(|c| c.half_so_far),
             "fullDays": u(|c| c.full), "halfDays": u(|c| c.half), "leaveDays": u(|c| c.leave),
             "holidays": u(|c| c.holiday), "bdDays": u(|c| c.bd),
         })
@@ -1571,13 +1803,14 @@ async fn points(core: &Core, offset: i64) -> R<Value> {
         let ids: Vec<String> = {
             let c = core.db.conn();
             let mut st = c.prepare(
-                "SELECT DISTINCT page_id FROM activity WHERE date = ?1 AND kind IN ('commit', 'session', 'status') ORDER BY page_id",
+                "SELECT DISTINCT page_id FROM activity WHERE date = ?1 AND (kind = 'status' OR (?2 AND kind IN ('commit', 'session')) OR (NOT ?2 AND kind = 'their-status')) ORDER BY page_id",
             )?;
-            let rows = st.query_map([&day.date], |r| r.get::<_, String>(0))?;
+            let rows = st.query_map((&day.date, d.who.own), |r| r.get::<_, String>(0))?;
             rows.collect::<Result<_, _>>()?
         };
         let worked: Vec<Value> = ids
             .iter()
+            .filter(|id| d.who.has(id))
             .filter_map(|id| {
                 let i = d.tasks.get(id)?;
                 Some(json!({ "pageId": id, "taskId": i.task_id, "title": i.title }))
@@ -1587,7 +1820,7 @@ async fn points(core: &Core, offset: i64) -> R<Value> {
         if day.kind != "bd" && worked.is_empty() {
             continue;
         }
-        let label = day.records.first().map(|r| r.title.clone()).unwrap_or_default();
+        let label = day.records.first().map_or("Break Down".into(), |r| r.title.clone());
         breakdown.push(json!({ "date": day.date, "label": label, "tasks": worked }));
     }
     Ok(json!({
@@ -1597,7 +1830,10 @@ async fn points(core: &Core, offset: i64) -> R<Value> {
         "breakdown": breakdown,
         "total": num(total_of(target.number)),
         "capacity": cap_json(target.number),
-        "totalTasks": d.board.tasks.len(),
+        "totalTasks": d.who.tasks.as_ref().map_or(d.board.tasks.len(), HashSet::len),
+        "person": d.who.person,
+        "own": d.who.own,
+        "wholeTeam": d.who.tasks.is_none(),
         "history": history,
         "config": cfg,
         "difficultyProperty": diff_meta.map(|m| m.name.clone()),
@@ -1607,13 +1843,13 @@ async fn points(core: &Core, offset: i64) -> R<Value> {
 // --- overview ----------------------------------------------------------------------------
 
 /// What the Dashboard's overview tab shows: sprint, due tasks, month, leave, upcoming days.
-async fn overview(core: &Core) -> R<Value> {
+async fn overview(core: &Core, pick: &Pick) -> R<Value> {
     let today = crate::local_today();
     let (cfg, _) = sprint_config(core).await?;
     let cur = sprint_of(&today, &cfg);
     let month = &today[..7];
-    let ts = timesheet(core, month).await?;
-    let b = &ts.extra.board;
+    let ts = timesheet(core, month, pick).await?;
+    let (b, who) = (&ts.extra.board, &ts.extra.who);
     let m = &b.mapping;
 
     // Sprint tasks: the Tasks view filter without its status condition (so Done shows too);
@@ -1641,8 +1877,9 @@ async fn overview(core: &Core) -> R<Value> {
             "todo"
         }
     };
-    let sprint = sprint_filter(b);
-    let mine = my_task_ids(core, b);
+    let picked = who.everyone || who.person.is_some();
+    let sprint = sprint_filter(b, picked);
+    let mine = if picked { None } else { my_task_ids(core, b) };
     let mut rows: Vec<(Value, &'static str, Option<String>)> = Vec::new();
     for t in &b.tasks {
         let opt = option_of(t, m.tasks.status.as_ref());
@@ -1651,7 +1888,7 @@ async fn overview(core: &Core) -> R<Value> {
             Some(f) => passes_filter(t, Some(f), &b.related),
             None => mine.as_ref().is_none_or(|x| x.contains(&t.id)) && group != "done",
         };
-        if !in_sprint {
+        if !in_sprint || !who.has(&t.id) {
             continue;
         }
         let due = match m.tasks.due.as_ref().and_then(|p| t.props.get(p)) {
@@ -1746,7 +1983,9 @@ async fn overview(core: &Core) -> R<Value> {
 
     // Commits per day, last 14 days.
     let from = add_days(&today, -13);
-    let per_day: HashMap<String, usize> = {
+    let per_day: HashMap<String, usize> = if !who.own {
+        HashMap::new() // only the user's commits are known
+    } else {
         let c = core.db.conn();
         let mut st = c.prepare(
             "SELECT date, COUNT(DISTINCT ref) FROM activity WHERE kind = 'commit' AND date >= ?1 AND date <= ?2 GROUP BY date",
@@ -1765,6 +2004,8 @@ async fn overview(core: &Core) -> R<Value> {
 
     Ok(json!({
         "today": today,
+        "person": who.person,
+        "own": who.own,
         "sprint": { "number": cur.number, "start": cur.start, "end": cur.end, "daysLeft": days_left,
             "tasks": rows.into_iter().map(|r| r.0).collect::<Vec<_>>() },
         "due": due.into_iter().map(|d| d.0).collect::<Vec<_>>(),
@@ -1828,11 +2069,13 @@ pub async fn route(
     let query = crate::route::query(q);
     let res: R<Response> = async {
         let ok = || Response::json(200, json!({ "ok": true }));
+        let pick = || Pick::parse(query.get("person"));
         match (method, rest) {
-            ("GET", "overview") => Ok(Response::json(200, overview(core).await?)),
+            ("GET", "overview") => Ok(Response::json(200, overview(core, &pick()?).await?)),
+            ("GET", "people") => Ok(Response::json(200, people(core).await?)),
             ("GET", "timesheet") => {
                 let month = query.get("month").map(String::as_str).unwrap_or("");
-                Ok(Response::json(200, timesheet(core, month).await?.json))
+                Ok(Response::json(200, timesheet(core, month, &Pick::Unset).await?.json))
             }
             // Every task, for the picker of a manual edit: loaded only when someone edits a day.
             ("GET", "timesheet/tasks") => {
@@ -1873,7 +2116,7 @@ pub async fn route(
                 } else {
                     n.parse::<i64>().ok().filter(|n| n.abs() <= 52).unwrap_or(0)
                 };
-                Ok(Response::json(200, points(core, n).await?))
+                Ok(Response::json(200, points(core, n, &pick()?).await?))
             }
             ("GET", "config") => Ok(Response::json(
                 200,

@@ -3,6 +3,7 @@ import { Icon, Kbd } from '@devhub/ui';
 import { CONNECTION_IDS, PAGES, pageGroupLabel, t } from '@devhub/shared';
 import { PAGE_ICON } from '../pages/meta';
 import { useCurrentPage } from './useCurrentPage';
+import { useAppVersion } from './useAppVersion';
 import { useConnectedCount, useConnections } from './useConnections';
 import { useUi } from '../stores/ui';
 import { useTheme } from '../stores/theme';
@@ -18,6 +19,8 @@ export function Sidebar() {
   const tg = conns?.find((c) => c.id === 'telegram');
   const { theme, setTheme } = useTheme();
 
+  const version = useAppVersion();
+
   let group = '';
   return (
     <aside className="sidebar">
@@ -25,7 +28,13 @@ export function Sidebar() {
         <div className="logo">D</div>
         <div>
           <b>DevHub</b>
-          <small>workspace · local</small>
+          <small
+            className="num"
+            data-testid="app-version"
+            title={version ? t(`DevHub version ${version}`, `DevHub เวอร์ชัน ${version}`) : undefined}
+          >
+            {version ? `v${version} · local` : 'local'}
+          </small>
         </div>
       </div>
       <button

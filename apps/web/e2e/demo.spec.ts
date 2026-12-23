@@ -59,3 +59,31 @@ test('tasks: search and start a task in Claude', async ({ page }) => {
   await page.click('#startBtn');
   await expect(page.locator('#title')).toHaveText('Claude Code');
 });
+
+test('the person filter changes every page, or only one', async ({ page }) => {
+  const pick = async (name: string, only = false) => {
+    await page.click('#personBtn');
+    if (only) await page.click('#personMenu [data-h="1"]');
+    await page.locator('.person-row', { hasText: name }).click();
+  };
+  await page.locator('#nav [data-p=tasks]').click();
+  await expect(page.locator('.kcard')).toHaveCount(8);
+  await pick('Sam');
+  await expect(page.locator('.kcard')).toHaveCount(2);
+  await page.locator('#nav [data-p=dash]').click();
+  await expect(page.locator('#dashArea')).toContainText('DEV-152');
+  await expect(page.locator('#dashArea')).not.toContainText('DEV-142');
+  await page.click('#dashTab [data-v=pts]');
+  await expect(page.locator('.pts-summary')).toContainText('Sprint 24 · Sam (total 8 points)');
+  await pick('Kim', true);
+  await expect(page.locator('#personBtn')).toContainText('this page');
+  await expect(page.locator('.pts-summary')).toContainText('· Kim (total 6 points)');
+  await page.locator('#nav [data-p=home]').click();
+  await expect(page.locator('#personBtn')).toContainText('Sam');
+  await pick('Everyone');
+  await page.locator('#nav [data-p=dash]').click();
+  await page.click('#dashTab [data-v=pts]');
+  await expect(page.locator('#dashArea')).toContainText("Everyone's tasks share");
+  await page.locator('#nav [data-p=git]').click();
+  await expect(page.locator('#personBtn')).toHaveCount(0);
+});

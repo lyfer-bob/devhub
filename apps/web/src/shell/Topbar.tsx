@@ -1,5 +1,6 @@
 import { useCurrentPage } from './useCurrentPage';
 import { LangSwitch } from './LangSwitch';
+import { PersonPicker } from './PersonPicker';
 import { useServerStatus } from '../stores/server';
 import { pageSub, t, until } from '@devhub/shared';
 import { useNextMeeting, openExternal } from '../features/calendar/queries';
@@ -36,6 +37,7 @@ export function Topbar() {
       <h1>{page.name}</h1>
       <span className="crumb">· {pageSub(page)}</span>
       <div className="top-right">
+        <PersonPicker />
         <NextMeetingPill />
         <span className="row hint" data-testid="server-status" data-status={status}>
           <span className={`dot${dot}`} />

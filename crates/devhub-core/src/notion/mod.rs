@@ -116,7 +116,7 @@ impl Notion {
             images: images::Images::new(base),
             sync_lock: Default::default(),
             state: Default::default(),
-            rev: AtomicI64::new(chrono::Utc::now().timestamp_millis()),
+            rev: AtomicI64::new(crate::dates::now_ms()),
         }
     }
 

@@ -6,11 +6,7 @@ all-features = false
 # Vulnerabilities always fail. "Unmaintained" notices with no fixed version are listed in
 # docs/SECURITY.md and reviewed before each release.
 unmaintained = "workspace"
-ignore = [
-  # chrono: flagged unmaintained (2026-09), no vulnerability and no fixed release. Used only for
-  # local dates in the timesheet/calendar; replacing it (jiff/time) is a tracked follow-up.
-  { id = "RUSTSEC-2026-0543", reason = "unmaintained only; follow-up to replace" },
-]
+ignore = []
 
 [licenses]
 confidence-threshold = 0.9

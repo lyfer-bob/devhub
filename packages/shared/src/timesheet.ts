@@ -109,7 +109,28 @@ export interface TimesheetTask {
 
 const Sprint = z.object({ number: z.number(), start: z.string(), end: z.string() });
 
+/** `GET /dashboard/people`: everyone with a task assigned to them, the user first. */
+export const PeopleResponse = z.object({
+  /** Name of the Notion property the names come from (null: none is mapped). */
+  property: z.string().nullable(),
+  people: z.array(z.object({ id: z.string(), name: z.string(), me: z.boolean() })),
+  /** People the saved Tasks filter already narrows to. */
+  filtered: z.array(z.string()),
+});
+export type PeopleResponse = z.infer<typeof PeopleResponse>;
+
+/** Who a dashboard answer is about. */
+const Whose = {
+  /** The picked person (null: nobody was picked). */
+  person: z.object({ id: z.string(), name: z.string() }).nullable(),
+  /** False for someone else: commits, sessions and hours on this computer are not theirs. */
+  own: z.boolean(),
+};
+
 export const PointsResponse = z.object({
+  ...Whose,
+  /** Everyone's tasks are counted, on the user's own days. */
+  wholeTeam: z.boolean(),
   sprint: Sprint,
   isCurrent: z.boolean(),
   tasks: z.array(
@@ -132,13 +153,17 @@ export const PointsResponse = z.object({
     }),
   ),
   total: z.number(),
-  /** Points the sprint can hold: full days × dayPoints, half days half, plus reported OT. */
+  /** Points the whole sprint can hold: full days × dayPoints, half days half, plus reported OT. */
   capacity: z.object({
     points: z.number(),
     normal: z.number(),
     ot: z.number(),
     /** Points no counted task could take (no task in the chosen statuses). */
     unassigned: z.number().default(0),
+    /** Points of the days up to today (the whole sprint once it is over). */
+    soFar: z.number(),
+    daysSoFar: z.number(),
+    halfDaysSoFar: z.number(),
     fullDays: z.number(),
     halfDays: z.number(),
     leaveDays: z.number(),
@@ -184,6 +209,7 @@ export const UpcomingDay = z.object({
 export type UpcomingDay = z.infer<typeof UpcomingDay>;
 
 export const OverviewResponse = z.object({
+  ...Whose,
   today: z.string(),
   sprint: z.object({
     number: z.number(),

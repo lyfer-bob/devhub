@@ -6,6 +6,7 @@ pub mod connections;
 pub mod api;
 pub mod claude;
 pub mod dashboard;
+pub mod dates;
 pub mod db;
 pub mod envfile;
 pub mod desktop;
@@ -326,22 +327,16 @@ pub fn local_today() -> String {
             return d;
         }
     }
-    chrono::Local::now().format("%Y-%m-%d").to_string()
+    dates::now_local().date().to_string()
 }
 
 /// `2026-12-15T10:09:44.024Z`, like JS `new Date().toISOString()`.
 pub fn now_iso_ms() -> String {
-    let t = time::OffsetDateTime::now_utc();
-    t.format(time::macros::format_description!(
-        "[year]-[month]-[day]T[hour]:[minute]:[second].[subsecond digits:3]Z"
-    ))
-    .unwrap_or_default()
+    dates::iso_ms(dates::now_ms())
 }
 
 pub fn now_iso() -> String {
-    time::OffsetDateTime::now_utc()
-        .format(&time::format_description::well_known::Rfc3339)
-        .unwrap_or_default()
+    jiff::Timestamp::now().to_string()
 }
 
 #[cfg(test)]
@@ -364,7 +359,7 @@ mod tests {
         assert_eq!(h.status, 200);
         assert_eq!(h.json.as_ref().unwrap()["ok"], json!(true));
         let s = c.handle(req("PATCH", "/settings", Body::Json(json!({ "claudeUpdate": false })))).await;
-        assert_eq!(s.json, Some(json!({ "claudeUpdate": false, "language": "en" })));
+        assert_eq!(s.json, Some(json!({ "claudeUpdate": false, "language": "en", "personFilter": { "pages": {} } })));
         assert_eq!(c.handle(req("GET", "/a/../settings", Body::None)).await.status, 400);
         assert_eq!(c.handle(req("GET", "//evil.com/x", Body::None)).await.status, 400);
         // An unknown route: not found, never a panic.

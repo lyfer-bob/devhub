@@ -5,6 +5,7 @@ packages:
 # Security patches for transitive dependencies (pnpm audit).
 overrides:
   '@stablelib/ed25519': '>=2.1.0'
+  hono: '^4.13.26'
 
 # esbuild's install script only re-checks its platform binary; it works without it.
 allowBuilds:

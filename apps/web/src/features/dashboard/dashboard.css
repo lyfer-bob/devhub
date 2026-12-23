@@ -278,3 +278,20 @@
   line-height: 1.6;
   user-select: text;
 }
+
+/* Another person's numbers are on their way: the last ones stay, dimmed. */
+.ov,
+.pts {
+  transition: opacity 0.12s;
+}
+.ov[aria-busy='true'],
+.pts[aria-busy='true'] {
+  opacity: 0.55;
+}
+.ov-note {
+  gap: 10px;
+  margin: 10px 0 0;
+}
+.pts > .hint {
+  margin: 0 0 12px;
+}

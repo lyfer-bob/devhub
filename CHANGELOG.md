@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.1.0 — 2026-12-24
+
+- **See one person's work**: pick a person in the top bar and Home, Tasks, the dashboard overview and
+  the sprint points show only theirs, with the points and the summary for the lead worked out again.
+  Pick for all pages, or only for the page you are on. DevHub remembers it.
+- **Sprint points follow the days you have worked**: the current sprint counts 2 points for each
+  man-day up to today (after its Break Down day, without holidays and leave) and shows what the whole
+  sprint can give next to it. Days still ahead no longer count.
+- **Fixed**: with an Assignee in the Tasks filter, sprint points were still shared with the whole
+  team's tasks. They now go only to the tasks of the people in the filter.
+- **The version of the app** shows under its name in the sidebar.
+- **Fixed**: a cookie with an absurdly long `Max-Age` made the API client's request fail.
+- **Dates** now use the maintained `jiff` library instead of `chrono`, which its authors no longer
+  maintain. Days, hours and points are the same as before.
+
 ## 1.0.0 — 2026-12-23
 
 The first public release. DevHub is a local-first desktop app (macOS and Windows; Tauri 2 with a

@@ -147,6 +147,7 @@ This page reads and edits tasks in your existing Notion database through the Not
 
 - Report page (Dashboard): task counts by status, my tasks, due soon / overdue, sprint points
 - Board view (Kanban, drag to change status), Table (sort/filter), Calendar (by due date)
+- **Person filter** in the top bar (Home, Tasks, Dashboard): one person for every page, or another one on a single page; remembered. Names come from the mapped Assignee property. It takes the place of an Assignee condition in the saved filter
 - Edit all commonly used property types: status, select, multi-select, person, date, number, checkbox, relation, title
 - Create new tasks, view task page content, comment
 - "Start this task" button (see the suggestions section)
@@ -186,11 +187,13 @@ This page pulls tasks from Notion to compute points and man-hours, and **only di
 
 Shows: total points for the current sprint, points per task, split by status and project, and a chart compared with previous sprints.
 
+The person filter (top bar) decides whose points these are; everything on the page, the summary for the lead included, is worked out again for that person. Rules: `docs/POINTS.md`, section 7.
+
 Formula (user decision 2026-12-18, replacing the earlier Fibonacci formula):
 
 1. **A day's points** come from the timesheet (6.2): a full working day (Mon–Fri) = **2 points**, half-day leave = 1, Break Down / leave / holidays / Saturday–Sunday = 0, and reported OT = hours ÷ 4 on top. Without OT a day never adds up to more than 2 points.
 2. **Split between tasks** by that day's hours × difficulty (1–5 from a mapped Notion property; if missing, estimated from commits and Claude sessions; with no data at all, 3), in steps of 0.25, and every task worked that day gets at least 0.25.
-3. **A sprint's achievable points** = the sum of its days per rule 1, normally 10 days × 2 − 2 (Break Down) = 18. Example sprint 103: 3 days of leave (one of them on the Break Down day) and 2 holidays → 5 days left × 2 = **10 points**.
+3. **A sprint's achievable points** = the sum of its days per rule 1, normally 10 days × 2 − 2 (Break Down, the first day) = 18. **The current sprint shows only its days up to today** (user decision 2026-12-24): Break Down on Monday and today is Thursday → 3 man-days × 2 = 6 points, shown as `6 / 18`. Example sprint 103: 3 days of leave (one of them on the Break Down day) and 2 holidays → 5 days left × 2 = **10 points**.
 
 Example: on one day, A for 5 h at difficulty 3 and B for 3 h at difficulty 3 → weights 15 : 9 → A 1.25 + B 0.75 = 2 points. Every task has a "Why this many?" button that shows the source day by day. The points per day (`dayPoints`) are configurable.
 
@@ -254,6 +257,8 @@ Designed as an adapter, so LINE, Slack or Discord can be added later without cha
 ## Connections page (all accounts and tokens)
 
 All connections are on one page. Each service is a card with a status (connected / connecting / not connected), a test button, and a disconnect button that removes the token from the keychain immediately. At the top a progress bar shows "X of 5 connected", and the sidebar always shows X/5.
+
+The sidebar also shows the version of the running app under its name.
 
 | Service | How it connects | What the user does |
 | --- | --- | --- |

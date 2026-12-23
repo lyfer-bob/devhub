@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 import { makeFixtureRepo } from '../../../scripts/make-fixture-repo.mjs';
-import { E2E_TOKEN } from '../playwright.config';
+import { E2E_TOKEN, sprintSinceLastWeek } from '../playwright.config';
 
 test.skip(!process.env.DEVHUB_SCREENSHOTS, 'README screenshots run with `pnpm screenshots`');
 
@@ -102,6 +102,15 @@ test('README screenshots', async ({ page, context, request }) => {
     headers,
     data: { language: 'en' },
   });
+  const config = await (await request.get('/api/dashboard/config', { headers })).json();
+  expect(
+    (
+      await request.put('/api/dashboard/config', {
+        headers,
+        data: { ...config, ...sprintSinceLastWeek() },
+      })
+    ).ok(),
+  ).toBe(true);
 
   await test.step('connect the fake services', async () => {
     await disconnectAll(page);

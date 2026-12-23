@@ -57,6 +57,17 @@ const server = createServer((req, res) => {
         if (path === '/_control/notion/token') return send(notion.token);
         if (path === '/_control/notion/add')
           return send(notion.addPage(String(b.ds), b.props as never));
+        // A board as big as a real team's: `n` finished tasks, spread over `people`.
+        if (path === '/_control/notion/many') {
+          const people = b.people as string[];
+          for (let i = 0; i < Number(b.n); i++)
+            notion.addPage(String(b.ds), {
+              Name: { title: [{ type: 'text', text: { content: `Old task ${i}` } }] },
+              Status: { status: { id: 'st-done' } },
+              Assignee: { people: [{ id: people[i % people.length] }] },
+            });
+          return send({ ok: true });
+        }
         if (path === '/_control/google/calls') return send(google.calls);
         if (path === '/_control/google/revoked') return send(google.revoked);
         if (path === '/_control/google/put') {

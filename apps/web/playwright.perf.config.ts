@@ -12,14 +12,18 @@ const dataDir = mkdtempSync(join(tmpdir(), 'devhub-perf-'));
 
 export default defineConfig({
   testDir: './e2e',
-  testMatch: ['perf.spec.ts', 'find-perf.spec.ts'],
+  testMatch: ['perf.spec.ts', 'find-perf.spec.ts', 'person-perf.spec.ts'],
   workers: 1,
   reporter: process.env.CI ? 'github' : 'list',
   use: { baseURL: `http://127.0.0.1:${PORT}`, trace: 'retain-on-failure' },
   projects: [
     { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
     // The app runs in WebKit on macOS; painting highlights is where the two differ most.
-    { name: 'webkit', testMatch: 'find-perf.spec.ts', use: { ...devices['Desktop Safari'] } },
+    {
+      name: 'webkit',
+      testMatch: ['find-perf.spec.ts', 'person-perf.spec.ts'],
+      use: { ...devices['Desktop Safari'] },
+    },
   ],
   webServer: {
     command:
@@ -37,6 +41,8 @@ export default defineConfig({
       // Never the real Claude Code (nor its update).
       DEVHUB_CLAUDE_FAKE: '1',
       DEVHUB_E2E: '1',
+      // Only the fake Notion is used (person-perf.spec.ts connects it).
+      DEVHUB_FAKES: '1',
       DEVHUB_WEB_DIST: join(import.meta.dirname, 'dist-perf'),
     },
   },

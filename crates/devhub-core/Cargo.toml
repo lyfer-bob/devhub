@@ -1,6 +1,6 @@
 [package]
 name = "devhub-core"
-version = "1.0.0"
+version = "1.1.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
@@ -16,7 +16,6 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 keyring = { version = "3", features = ["apple-native", "windows-native"] }
 base64 = "0.22"
 thiserror = "2"
-time = { version = "0.3", features = ["formatting", "parsing", "macros"] }
 url = "2"
 notify = "8"
 tokio-util = "0.7"
@@ -29,7 +28,7 @@ indexmap = { version = "2", features = ["serde"] }
 unicode-normalization = "0.1"
 flate2 = "1"
 uuid = { version = "1", features = ["v4"] }
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+jiff = "1.1"
 serde_yaml = "0.9"
 percent-encoding = "2"
 httparse = "1"

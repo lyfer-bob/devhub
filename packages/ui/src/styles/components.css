@@ -1327,3 +1327,118 @@ table.t tr:hover td {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+
+/* Top bar: whose tasks and points to show. */
+.person-picker {
+  position: relative;
+}
+.person-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.person-btn:hover,
+.person-btn[aria-expanded='true'] {
+  background: var(--panel3);
+}
+.person-btn.on {
+  border-color: var(--accent);
+}
+.person-btn:focus-visible,
+.person-row:focus-visible,
+.person-follow:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.person-btn svg {
+  flex: none;
+}
+.person-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.person-only {
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.person-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 310px;
+  padding: 8px;
+  border: 1px solid var(--border2);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 35%);
+}
+.person-menu .seg {
+  display: flex;
+}
+.person-menu .seg button {
+  flex: auto;
+  padding-inline: 8px;
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+.person-find {
+  width: 100%;
+}
+.person-list {
+  max-height: min(50vh, 320px);
+  overflow: auto;
+}
+.person-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.person-row:hover {
+  background: var(--panel3);
+}
+.person-check {
+  margin-left: auto;
+  color: var(--accent);
+}
+.person-none {
+  padding: 6px 8px;
+  font-size: var(--fs-sm);
+}
+.person-follow {
+  padding: 6px 8px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}

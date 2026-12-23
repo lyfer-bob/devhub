@@ -3,6 +3,9 @@ import { setLang, type PointsResponse } from '@devhub/shared';
 import { pointsSummary } from './DashboardPage';
 
 const base = {
+  person: null,
+  own: true,
+  wholeTeam: false,
   sprint: { number: 103, start: '2026-12-07', end: '2026-12-18' },
   isCurrent: true,
   tasks: [
@@ -34,6 +37,9 @@ const base = {
     points: 2,
     normal: 2,
     ot: 0,
+    soFar: 2,
+    daysSoFar: 1,
+    halfDaysSoFar: 0,
     fullDays: 1,
     halfDays: 0,
     leaveDays: 0,
@@ -92,5 +98,13 @@ describe('pointsSummary', () => {
 
   it('adds nothing when there was no Break Down day', () => {
     expect(pointsSummary(make({}))).not.toContain('Break Down');
+  });
+
+  it('names the person when they are not the user', () => {
+    const person = { id: 'u-2', name: 'Sam' };
+    expect(pointsSummary(make({ person, own: false }))).toMatch(
+      /^Sprint 103 · Sam \(total 2 points\)/,
+    );
+    expect(pointsSummary(make({ person, own: true }))).toMatch(/^Sprint 103 \(total 2 points\)/);
   });
 });

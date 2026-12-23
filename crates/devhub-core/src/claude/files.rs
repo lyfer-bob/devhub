@@ -70,8 +70,8 @@ pub fn prompt_days(transcript: &str) -> std::collections::BTreeSet<String> {
         if !by_person {
             continue;
         }
-        if let Some(t) = e["timestamp"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()) {
-            days.insert(t.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string());
+        if let Some(t) = e["timestamp"].as_str().and_then(crate::dates::parse_instant) {
+            days.insert(crate::dates::day_of(t));
         }
     }
     days
@@ -85,9 +85,8 @@ mod tests {
     fn days_with_a_typed_prompt_only() {
         // Local noon each day, so the time zone of the machine running the test doesn't matter.
         let at = |d: &str| {
-            use chrono::TimeZone;
-            let n = chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").unwrap().and_hms_opt(12, 0, 0).unwrap();
-            chrono::Local.from_local_datetime(&n).unwrap().to_rfc3339()
+            let noon = crate::dates::parse_day(d).unwrap().at(12, 0, 0, 0);
+            noon.to_zoned_datetime(jiff::tz::TimeZone::system()).unwrap().timestamp().to_string()
         };
         let line = |d: &str, v: serde_json::Value| {
             let mut v = v;

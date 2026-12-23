@@ -4,17 +4,20 @@
 
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
+use jiff::ZonedDateTime;
 use regex::Regex;
 use serde_json::Value;
 
 use super::rules::DayMap;
+use crate::dates;
 
 pub struct Me {
     /// Signed-in Google account(s).
     pub emails: Vec<String>,
     /// Names / nicknames the team writes in leave events, e.g. "Bob".
     pub names: Vec<String>,
+    /// Look at the names only: another person's leave in the user's calendar.
+    pub titles_only: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -89,16 +92,11 @@ pub fn leave_type(title: &str) -> &'static str {
     }
 }
 
-fn instant(v: &str, all_day: bool) -> Option<DateTime<Local>> {
+fn instant(v: &str, all_day: bool) -> Option<ZonedDateTime> {
     if all_day {
-        let d = NaiveDate::parse_from_str(v.get(..10)?, "%Y-%m-%d").ok()?;
-        Local
-            .from_local_datetime(&d.and_hms_opt(0, 0, 0)?)
-            .earliest()
+        dates::local_midnight(dates::leading_day(v)?)
     } else {
-        DateTime::parse_from_rfc3339(v)
-            .ok()
-            .map(|d| d.with_timezone(&Local))
+        dates::parse_instant(v).map(dates::to_local)
     }
 }
 
@@ -111,20 +109,21 @@ fn weekdays(e: &Value) -> Vec<String> {
     ) else {
         return vec![];
     };
-    let end = end.naive_local();
+    let end = end.datetime();
+    let midnight = |d: jiff::civil::Date| d.at(0, 0, 0, 0);
     let mut out = Vec::new();
-    let mut d = start.date_naive();
+    let mut d = start.date();
     for _ in 0..60 {
-        let midnight = d.and_hms_opt(0, 0, 0).unwrap();
-        if !(midnight < end || out.is_empty()) {
+        if !(midnight(d) < end || out.is_empty()) {
             break;
         }
-        let wd = d.weekday().num_days_from_sunday();
+        let wd = d.weekday().to_sunday_zero_offset();
         if wd != 0 && wd != 6 {
-            out.push(d.format("%Y-%m-%d").to_string());
+            out.push(d.to_string());
         }
-        d = d.succ_opt().unwrap();
-        if !all_day && d.and_hms_opt(0, 0, 0).unwrap() >= end {
+        let Ok(next) = d.tomorrow() else { break };
+        d = next;
+        if !all_day && midnight(d) >= end {
             break;
         }
     }
@@ -139,12 +138,12 @@ pub fn calendar_leave(events: &[Value], me: &Me) -> DayMap<CalLeave> {
         if !LEAVE_RE.is_match(title) || e["myStatus"] == "declined" {
             continue;
         }
-        if !title_names(title, &me.names) && !owned_by_me(e, me) {
+        if !title_names(title, &me.names) && (me.titles_only || !owned_by_me(e, me)) {
             continue;
         }
         let all_day = e["allDay"] == true;
         let hours = match (instant(s(e, "start"), false), instant(s(e, "end"), false)) {
-            (Some(a), Some(b)) if !all_day => (b - a).num_milliseconds() as f64 / 3_600_000.0,
+            (Some(a), Some(b)) if !all_day => b.duration_since(&a).as_millis() as f64 / 3_600_000.0,
             _ => 24.0,
         };
         let half = HALF_RE.is_match(title) || (!all_day && hours <= HALF_MAX_H);
@@ -202,13 +201,12 @@ mod tests {
         Me {
             emails: vec!["me@example.com".into()],
             names: vec!["Bob".into()],
+            titles_only: false,
         }
     }
-    fn local(d: u32, h: u32) -> String {
-        Local
-            .with_ymd_and_hms(2026, 12, d, h, 0, 0)
-            .unwrap()
-            .to_rfc3339()
+    fn local(d: i8, h: i8) -> String {
+        let at = jiff::civil::date(2026, 12, d).at(h, 0, 0, 0);
+        at.to_zoned_datetime(jiff::tz::TimeZone::system()).unwrap().timestamp().to_string()
     }
     fn ev(title: &str, start: &str, end: &str, extra: Value) -> Value {
         let mut e = json!({ "id": format!("{title}{start}"), "title": title, "start": start, "end": end,

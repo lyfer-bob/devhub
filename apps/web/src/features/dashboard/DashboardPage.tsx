@@ -1,23 +1,26 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { count, t, type PointsResponse } from '@devhub/shared';
-import { Button, Segmented, Spinner } from '@devhub/ui';
+import { Button, Segmented, Spinner, Tag } from '@devhub/ui';
 import { errMsg } from '../claude/util';
+import { personParam, usePersonOn } from '../../stores/person';
 import { toast } from '../../stores/toast';
 import { dayShort, usePoints } from './queries';
 import { NotMapped, notMapped } from './common';
 import { OverviewView } from './Overview';
+import { useDashTab } from './tab';
 import './dashboard.css';
-type Tab = 'ov' | 'pts';
 
 export default function DashboardPage() {
-  const [tab, setTab] = useState<Tab>('ov');
+  const tab = useDashTab((s) => s.tab);
+  // The page opens on Overview.
+  useEffect(() => () => useDashTab.setState({ tab: 'ov' }), []);
   return (
     <div className="page" data-testid="page-dashboard">
       <div className="row between" style={{ marginBottom: 14 }}>
         <Segmented
           label={t('Dashboard view', 'มุมมอง dashboard')}
           value={tab}
-          onChange={setTab}
+          onChange={(tab) => useDashTab.setState({ tab })}
           options={[
             { value: 'ov', label: t('Overview', 'ภาพรวม') },
             { value: 'pts', label: t('Sprint points', 'Point ของ sprint') },
@@ -49,9 +52,11 @@ export function pointsSummary(p: PointsResponse): string {
   const bdPart = bd.length
     ? ['', t('Break Down days (no points):', 'วัน Break Down (ไม่นับ point):'), ...bd]
     : [];
+  // Someone else's points say whose they are.
+  const who = p.person?.name && !p.own ? ` · ${p.person.name}` : '';
   const head = t(
-    `Sprint ${p.sprint.number} (total ${p.total} points)`,
-    `Sprint ${p.sprint.number} (รวม ${p.total} point)`,
+    `Sprint ${p.sprint.number}${who} (total ${p.total} points)`,
+    `Sprint ${p.sprint.number}${who} (รวม ${p.total} point)`,
   );
   return [head, '', ...lines, ...bdPart].join('\n');
 }
@@ -67,7 +72,7 @@ async function copySummary(text: string) {
 
 function PointsView() {
   const [offset, setOffset] = useState(0);
-  const q = usePoints(offset);
+  const q = usePoints(offset, personParam(usePersonOn('points')));
   const [open, setOpen] = useState<string | null>(null);
   if (q.isPending) return <Spinner />;
   if (q.error)
@@ -77,6 +82,16 @@ function PointsView() {
   const delta = p.total - prev;
   const top = p.tasks[0];
   const cap = p.capacity;
+  // The current sprint grows by a man-day at a time; comparing it with a whole one says nothing.
+  const soFar = [
+    t(count(cap.daysSoFar, 'man-day'), `${cap.daysSoFar} man-day`) + ` × ${p.config.dayPoints}`,
+    cap.halfDaysSoFar &&
+      t(`half day ${cap.halfDaysSoFar}`, `ครึ่งวัน ${cap.halfDaysSoFar}`) +
+        ` × ${p.config.dayPoints / 2}`,
+    cap.ot && `OT ${cap.ot}`,
+  ]
+    .filter(Boolean)
+    .join(' + ');
   const hmax = Math.max(1, ...p.history.map((h) => Math.max(h.points, h.capacity)));
   const off = [
     cap.halfDays && t(`Half-day leave ${cap.halfDays}`, `ลาครึ่งวัน ${cap.halfDays}`),
@@ -86,7 +101,7 @@ function PointsView() {
   ].filter(Boolean);
 
   return (
-    <>
+    <div className="pts" aria-busy={q.isPlaceholderData}>
       <div className="row" style={{ gap: 8, marginBottom: 12 }}>
         <Button
           size="sm"
@@ -110,7 +125,16 @@ function PointsView() {
         >
           ›
         </Button>
+        {p.person?.name && <Tag tone="accent">{p.person.name}</Tag>}
       </div>
+      {p.wholeTeam && (
+        <p className="hint" data-testid="pts-team">
+          {t(
+            "Everyone's tasks share the points of your own days here. Pick a person at the top to see that person's points.",
+            'ตอนนี้ task ของทุกคนแบ่ง point จากวันทำงานของคุณ เลือกคนที่ด้านบนเพื่อดู point ของคนนั้น',
+          )}
+        </p>
+      )}
       <div className="grid g4">
         <div className="card stat" data-testid="pts-total">
           <div className="lbl">
@@ -120,17 +144,19 @@ function PointsView() {
             {p.total}
             <small>/ {cap.points} pt</small>
           </div>
-          <div className={`hint${delta > 0 ? ' up' : ''}`}>
-            {delta === 0
-              ? t('Same as the previous sprint', 'เท่ากับ sprint ก่อน')
-              : t(
-                  `${delta > 0 ? '↑' : '↓'} ${Math.abs(delta)} pt vs the previous sprint`,
-                  `${delta > 0 ? '↑' : '↓'} ${Math.abs(delta)} pt จาก sprint ก่อน`,
-                )}
+          <div className={`hint${delta > 0 && !p.isCurrent ? ' up' : ''}`}>
+            {p.isCurrent
+              ? t(`Up to today: ${soFar}`, `ถึงวันนี้: ${soFar}`)
+              : delta === 0
+                ? t('Same as the previous sprint', 'เท่ากับ sprint ก่อน')
+                : t(
+                    `${delta > 0 ? '↑' : '↓'} ${Math.abs(delta)} pt vs the previous sprint`,
+                    `${delta > 0 ? '↑' : '↓'} ${Math.abs(delta)} pt จาก sprint ก่อน`,
+                  )}
           </div>
         </div>
         <div className="card stat" data-testid="pts-capacity">
-          <div className="lbl">{t('Sprint capacity', 'Point ที่ทำได้ใน sprint')}</div>
+          <div className="lbl">{t('Whole sprint', 'ทั้ง sprint ทำได้')}</div>
           <div className="val num">
             {cap.points}
             <small>pt</small>
@@ -280,6 +306,7 @@ function PointsView() {
       <div className="card mt" data-testid="pts-summary">
         <div className="card-h">
           {t('Points summary for your lead', 'สรุป point สำหรับส่งหัวหน้า')}
+          {p.person?.name && <span className="sub">{p.person.name}</span>}
           <Button
             size="sm"
             variant="ghost"
@@ -292,7 +319,7 @@ function PointsView() {
         </div>
         <pre className="card-b mono pts-summary">{pointsSummary(p)}</pre>
       </div>
-    </>
+    </div>
   );
 }
 

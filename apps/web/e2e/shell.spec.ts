@@ -20,6 +20,7 @@ test('opens the shell and strips the token from the URL', async ({ page }) => {
   await openApp(page);
   expect(page.url()).not.toContain('token=');
   await expect(page.locator('.brand')).toContainText('DevHub');
+  await expect(page.getByTestId('app-version')).toHaveText(/^v\d+\.\d+\.\d+ · local$/);
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('Home');
 });
 

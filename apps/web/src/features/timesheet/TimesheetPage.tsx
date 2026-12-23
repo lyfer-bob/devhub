@@ -30,13 +30,14 @@ import '../dashboard/dashboard.css';
 import { TaskPicker } from './TaskPicker';
 
 /** Names that mark the user's own leave in calendar titles ("Bob - Leave"). */
-function LeaveNames({ month, names }: { month: string; names: string[] }) {
+function LeaveNames({ names }: { names: string[] }) {
   const [edit, setEdit] = useState<string | null>(null);
   const save = async () => {
     try {
       await api.dashboard.setLeaveNames((edit ?? '').split(','));
       setEdit(null);
-      await queryClient.invalidateQueries({ queryKey: ['dashboard', 'timesheet', month] });
+      // The names also say who the user is in the person filter.
+      await queryClient.invalidateQueries({ queryKey: ['dashboard'] });
     } catch (e) {
       toast(errMsg(e), 'bad');
     }
@@ -210,7 +211,7 @@ function TimesheetView() {
                 : t('No leave', 'ไม่มีวันลา'))}
           </div>
           {data.sources.leave?.includes('Google Calendar') && (
-            <LeaveNames month={month} names={data.leaveNames} />
+            <LeaveNames names={data.leaveNames} />
           )}
         </div>
         <div className="card stat">

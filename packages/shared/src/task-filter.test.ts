@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { passesFilter, type TaskFilter } from './task-filter.ts';
+import { passesFilter, withPerson, type TaskFilter } from './task-filter.ts';
 import type { Task } from './tasks.ts';
 
 const task = (props: Task['props']): Task => ({
@@ -75,5 +75,42 @@ describe('passesFilter', () => {
       }),
     ).toBe(true);
     expect(passesFilter(other, view, related)).toBe(false);
+  });
+});
+
+describe('withPerson', () => {
+  const filter: TaskFilter = {
+    on: true,
+    conds: [
+      { kind: 'checked', propId: 'ready', value: true },
+      { kind: 'person', propId: 'who', userIds: ['me', 'sam'] },
+      { kind: 'person', propId: 'reviewer', userIds: ['kim'] },
+    ],
+  };
+
+  it('keeps the filter as it is until somebody is picked', () => {
+    expect(withPerson(filter, 'who', undefined)).toBe(filter);
+    expect(withPerson(null, 'who', undefined)).toBeNull();
+    expect(withPerson(filter, null, { id: 'sam' })).toBe(filter); // no people property mapped
+  });
+
+  it('puts the person in place of its own assignee condition, never both', () => {
+    expect(withPerson(filter, 'who', { id: 'sam' })).toEqual({
+      on: true,
+      conds: [
+        { kind: 'person', propId: 'who', userIds: ['sam'] },
+        filter.conds[0],
+        filter.conds[2],
+      ],
+    });
+    expect(withPerson(filter, 'who', null)?.conds).toEqual([filter.conds[0], filter.conds[2]]);
+  });
+
+  it('works with the filter turned off, or none', () => {
+    const only = { on: true, conds: [{ kind: 'person', propId: 'who', userIds: ['sam'] }] };
+    expect(withPerson({ ...filter, on: false }, 'who', { id: 'sam' })).toEqual(only);
+    expect(withPerson(null, 'who', { id: 'sam' })).toEqual(only);
+    expect(passesFilter(mine, withPerson(null, 'who', { id: 'sam' }), related)).toBe(false);
+    expect(passesFilter(mine, withPerson(null, 'who', { id: 'me' }), related)).toBe(true);
   });
 });

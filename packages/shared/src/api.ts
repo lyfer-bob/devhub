@@ -13,7 +13,26 @@ export type Health = z.infer<typeof Health>;
 export const ApiError = z.object({ error: z.string(), message: z.string().optional() });
 export type ApiError = z.infer<typeof ApiError>;
 
-export const Settings = z.object({ claudeUpdate: z.boolean(), language: z.enum(['en', 'th']) });
+/** Whose tasks and points a page shows: a Notion user, or null for everyone. */
+export const PersonChoice = z.object({ id: z.string(), name: z.string() }).nullable();
+export type PersonChoice = z.infer<typeof PersonChoice>;
+/** Pages that can show another person than the rest. */
+export const PERSON_SCOPES = ['home', 'tasks', 'overview', 'points'] as const;
+export type PersonScope = (typeof PERSON_SCOPES)[number];
+/** `all` is every page's choice (missing: never chosen); `pages` holds the ones that differ. */
+export const PersonFilter = z.object({
+  /** The user's own Notion id, when they said which person they are. */
+  me: z.string().optional(),
+  all: PersonChoice.optional(),
+  pages: z.partialRecord(z.enum(PERSON_SCOPES), PersonChoice),
+});
+export type PersonFilter = z.infer<typeof PersonFilter>;
+
+export const Settings = z.object({
+  claudeUpdate: z.boolean(),
+  language: z.enum(['en', 'th']),
+  personFilter: PersonFilter,
+});
 export type Settings = z.infer<typeof Settings>;
 /** `GET /claude/update`: the machine's Claude Code version and how the last update went. */
 export const ClaudeUpdateStatus = z.object({

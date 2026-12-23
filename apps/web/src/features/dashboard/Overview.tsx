@@ -1,11 +1,13 @@
 import { Link } from '@tanstack/react-router';
 import { count, PAGES, t, type OverviewResponse, type OverviewTask } from '@devhub/shared';
-import { Spinner, Tag } from '@devhub/ui';
+import { Button, Spinner, Tag } from '@devhub/ui';
 import { weekdayLong } from '../calendar/model';
 import { openExternal } from '../calendar/queries';
 import { errMsg } from '../claude/util';
+import { queryClient } from '../../lib/query';
+import { personParam, usePerson, usePersonOn } from '../../stores/person';
 import { NotMapped, notMapped } from './common';
-import { dayShort, monthShort, useOverview } from './queries';
+import { dayShort, monthShort, useOverview, usePeople, usePoints } from './queries';
 
 // Dashboard → Overview: what needs attention today, from data the app already has.
 
@@ -75,8 +77,8 @@ function SprintCard({ o }: { o: OverviewResponse }) {
         ) : (
           <div className="card-b muted">
             {t(
-              'No tasks in this sprint (check the filter on the Tasks page)',
-              'ไม่มี task ใน sprint (ดู filter ในหน้า Tasks)',
+              'No tasks in this sprint (check the person at the top and the filter on the Tasks page)',
+              'ไม่มี task ใน sprint (ดูคนที่เลือกด้านบน และ filter ในหน้า Tasks)',
             )}
           </div>
         )}
@@ -230,19 +232,88 @@ function UpcomingCard({ o }: { o: OverviewResponse }) {
   );
 }
 
+/** Someone else: their sprint points, in place of the hours only the user has. */
+function PointsCard({ person }: { person: string }) {
+  const p = usePoints(0, person).data;
+  return (
+    <div className="card stat" data-testid="ov-points">
+      <div className="lbl">{t('Sprint points', 'Point ของ sprint')}</div>
+      <div className="val num">
+        {p ? p.total : '–'}
+        <small>pt</small>
+      </div>
+      <div className="hint">
+        {p && t(`of ${p.capacity.points} pt capacity`, `จาก ${p.capacity.points} pt ที่ทำได้`)}
+      </div>
+    </div>
+  );
+}
+
+function OpenCard({ o }: { o: OverviewResponse }) {
+  const open = o.sprint.tasks.filter((x) => x.group !== 'done').length;
+  const late = o.due.filter((x) => x.overdue).length;
+  return (
+    <div className="card stat" data-testid="ov-open">
+      <div className="lbl">{t('Open tasks in the sprint', 'Task ที่ยังไม่เสร็จใน sprint')}</div>
+      <div className="val num">
+        {open}
+        <small>{t(open === 1 ? 'task' : 'tasks', 'งาน')}</small>
+      </div>
+      <div className={`hint${late ? ' status-bad' : ''}`}>
+        {late ? t(`${late} overdue`, `เลยกำหนด ${late}`) : t('None overdue', 'ไม่มีงานเลยกำหนด')}
+      </div>
+    </div>
+  );
+}
+
+/** Why a colleague has no hours or commits here, and a way to say "that is me". */
+function NotMineNote({ person }: { person: { id: string; name: string } }) {
+  const people = usePeople().data?.people;
+  if (!people) return null;
+  const known = people.some((p) => p.me);
+  return (
+    <p className="hint row ov-note" data-testid="ov-note">
+      {known
+        ? t(
+            'Commits, Claude sessions and man-hours on this computer are yours, so they are not shown for other people.',
+            'Commit, Claude session และ man-hour ในเครื่องนี้เป็นของคุณ จึงไม่แสดงเมื่อดูของคนอื่น',
+          )
+        : t(
+            'DevHub does not know which person is you, so commits and man-hours are left out.',
+            'DevHub ยังไม่รู้ว่าคุณคือใคร จึงยังไม่แสดง commit และ man-hour',
+          )}
+      {!known && (
+        <Button
+          size="sm"
+          onClick={() =>
+            void usePerson
+              .getState()
+              .setMe(person.id)
+              .then(() => queryClient.invalidateQueries({ queryKey: ['dashboard'] }))
+          }
+        >
+          {t('This is me', 'นี่คือฉัน')}
+        </Button>
+      )}
+    </p>
+  );
+}
+
 export function OverviewView() {
-  const q = useOverview();
+  const person = personParam(usePersonOn('overview'));
+  const q = useOverview(person);
   if (q.isPending) return <Spinner />;
   if (q.error)
     return notMapped(q.error) ? <NotMapped /> : <p className="status-bad">{errMsg(q.error)}</p>;
   const o = q.data;
   return (
-    <div className="ov" data-testid="dash-overview">
+    <div className="ov" data-testid="dash-overview" aria-busy={q.isPlaceholderData}>
       <div className="grid g3">
-        <MonthCard o={o} />
+        {o.own ? <MonthCard o={o} /> : <PointsCard person={o.person?.id ?? person} />}
         <LeaveCard o={o} />
-        <CommitsCard o={o} />
+        {o.own ? <CommitsCard o={o} /> : <OpenCard o={o} />}
       </div>
+      {!o.own && o.person && <NotMineNote person={o.person} />}
       <div className="grid ov-main">
         <SprintCard o={o} />
         <div className="grid" style={{ alignContent: 'start' }}>

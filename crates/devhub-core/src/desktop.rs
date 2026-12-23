@@ -6,13 +6,13 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::{Datelike, Local, TimeZone, Timelike};
+use jiff::{Timestamp, ZonedDateTime};
 use serde::Serialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::api::model::js_take;
-use crate::{Core, Request};
+use crate::{dates, Core, Request};
 
 const REMIND_BEFORE_MS: i64 = 5 * 60_000;
 const TICK: Duration = Duration::from_secs(20);
@@ -56,12 +56,8 @@ struct Ev {
 }
 
 fn ms(iso: &str) -> Option<i64> {
-    if let Ok(d) = chrono::DateTime::parse_from_rfc3339(iso) {
-        return Some(d.timestamp_millis());
-    }
     // A bare date (all-day) is UTC midnight, like JS `Date.parse`.
-    let d = chrono::NaiveDate::parse_from_str(iso.get(..10)?, "%Y-%m-%d").ok()?;
-    Some(d.and_hms_opt(0, 0, 0)?.and_utc().timestamp_millis())
+    dates::parse_ms(iso).or_else(|| Some(dates::days_since_epoch(dates::leading_day(iso)?) * 86_400_000))
 }
 
 /// Meetings that count: timed, not declined.
@@ -103,8 +99,8 @@ fn one_line(s: &str, max: usize) -> String {
     js_take(s.split_whitespace().collect::<Vec<_>>().join(" ").as_str(), max)
 }
 
-fn local(ms: i64) -> chrono::DateTime<Local> {
-    Local.timestamp_millis_opt(ms).single().unwrap_or_else(Local::now)
+fn local(ms: i64) -> ZonedDateTime {
+    dates::to_local(Timestamp::from_millisecond(ms).unwrap_or_else(|_| Timestamp::now()))
 }
 
 fn hhmm(ms: i64) -> String {
@@ -121,15 +117,15 @@ pub fn tray_label(title: &str, start_ms: i64, now_ms: i64) -> String {
     if start_ms <= now_ms {
         return crate::tr!("In a meeting · {name}", "กำลังประชุม · {name}");
     }
-    let (d, n) = (local(start_ms).date_naive(), local(now_ms).date_naive());
+    let (d, n) = (local(start_ms).date(), local(now_ms).date());
     if d == n {
         return format!("{} {name}", hhmm(start_ms));
     }
-    if Some(d) == n.succ_opt() {
+    if d == dates::plus_days(n, 1) {
         return crate::tr!("Tomorrow {} {name}", "พรุ่งนี้ {} {name}", hhmm(start_ms));
     }
     let days = if crate::i18n::is_th() { DAYS_TH } else { DAYS };
-    format!("{} {} {name}", days[local(start_ms).weekday().num_days_from_monday() as usize], hhmm(start_ms))
+    format!("{} {} {name}", days[d.weekday().to_monday_zero_offset() as usize], hhmm(start_ms))
 }
 
 /// The next meeting that has not ended (in progress counts).
@@ -201,7 +197,7 @@ pub fn start(core: &Arc<Core>, cancel: CancellationToken, sink: impl Fn(Signal) 
             let Some(cal) = r.json.filter(|_| r.status == 200) else {
                 continue;
             };
-            for s in bridge.tick(&cal, chrono::Utc::now().timestamp_millis()) {
+            for s in bridge.tick(&cal, dates::now_ms()) {
                 sink(s);
             }
         }
@@ -214,12 +210,17 @@ mod tests {
     use serde_json::json;
 
     fn iso(ms: i64) -> String {
-        chrono::DateTime::from_timestamp_millis(ms).unwrap().to_rfc3339()
+        dates::iso_ms(ms)
+    }
+
+    fn at(d: i8, h: i8, m: i8) -> i64 {
+        let day = jiff::civil::date(2026, 12, d).at(h, m, 0, 0);
+        day.to_zoned_datetime(jiff::tz::TimeZone::system()).unwrap().timestamp().as_millisecond()
     }
 
     #[test]
     fn next_meeting_and_reminders() {
-        let now = Local.with_ymd_and_hms(2026, 12, 16, 9, 0, 0).unwrap().timestamp_millis();
+        let now = at(16, 9, 0);
         let m = 60_000;
         let cal = json!({ "connected": true, "events": [
             { "id": "allday", "title": "Holiday", "start": "2026-12-16", "end": "2026-12-17", "allDay": true },
@@ -253,12 +254,11 @@ mod tests {
 
     #[test]
     fn labels() {
-        let now = Local.with_ymd_and_hms(2026, 12, 16, 9, 0, 0).unwrap().timestamp_millis(); // Wednesday
-        let at = |d: u32, h: u32| Local.with_ymd_and_hms(2026, 12, d, h, 30, 0).unwrap().timestamp_millis();
-        assert_eq!(tray_label("A", at(16, 10), now), "10:30 A");
-        assert_eq!(tray_label("A", at(17, 10), now), "Tomorrow 10:30 A");
-        assert_eq!(tray_label("A", at(18, 10), now), "Fri 10:30 A");
-        assert_eq!(tray_label("A", at(20, 10), now), "Sun 10:30 A");
+        let now = at(16, 9, 0); // Wednesday
+        assert_eq!(tray_label("A", at(16, 10, 30), now), "10:30 A");
+        assert_eq!(tray_label("A", at(17, 10, 30), now), "Tomorrow 10:30 A");
+        assert_eq!(tray_label("A", at(18, 10, 30), now), "Fri 10:30 A");
+        assert_eq!(tray_label("A", at(20, 10, 30), now), "Sun 10:30 A");
         assert!(is_meet_url("https://meet.google.com/abc-defg-hij?authuser=0"));
         assert!(!is_meet_url("http://meet.google.com/abc"));
         assert!(!is_meet_url("https://meet.google.com.evil.test/abc"));

@@ -9,7 +9,7 @@ use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use chrono::{Local, TimeZone, Timelike};
+use jiff::ZonedDateTime;
 use indexmap::IndexMap;
 use rand::RngCore;
 use regex::Regex;
@@ -21,6 +21,7 @@ use super::text::{commands, parse_command, redact_secrets, relative_time, split_
 use super::Outcome;
 use crate::api::model::{js_len, js_take};
 use crate::claude::chat::INPUT_STRING;
+use crate::dates;
 use crate::i18n;
 use crate::notion::types::{prop_text, PropValue, PropertyMeta, Task, TaskMapping};
 use crate::{Body, Core, Request, Response};
@@ -149,22 +150,13 @@ fn unwrap(r: Response) -> Result<Value, String> {
     }
 }
 
-fn now() -> chrono::DateTime<Local> {
-    Local::now()
-}
-
-fn local_day(d: &chrono::DateTime<Local>) -> String {
-    d.format("%Y-%m-%d").to_string()
-}
-
-fn parse_local(iso: &str) -> Option<chrono::DateTime<Local>> {
-    if let Ok(d) = chrono::DateTime::parse_from_rfc3339(iso) {
-        return Some(d.with_timezone(&Local));
+fn parse_local(iso: &str) -> Option<ZonedDateTime> {
+    if let Some(t) = dates::parse_instant(iso) {
+        return Some(dates::to_local(t));
     }
     // A bare date means local midnight (JS `new Date("2026-12-15")` is UTC midnight; all-day
     // events are filtered out before this matters).
-    let d = chrono::NaiveDate::parse_from_str(iso.get(..10)?, "%Y-%m-%d").ok()?;
-    Local.from_local_datetime(&d.and_hms_opt(0, 0, 0)?).single()
+    dates::local_midnight(dates::leading_day(iso)?)
 }
 
 fn hhmm(iso: &str) -> String {
@@ -308,7 +300,7 @@ async fn today(core: &Arc<Core>, chat: i64) -> Result<Outcome, String> {
     let mut lines: Vec<String> = vec![];
     let cal = get(core, "/calendar/state").await?;
     if cal["connected"] == json!(true) {
-        let day = local_day(&now());
+        let day = dates::now_local().date();
         let empty = vec![];
         let mut evs: Vec<&Value> = cal["events"]
             .as_array()
@@ -317,7 +309,7 @@ async fn today(core: &Arc<Core>, chat: i64) -> Result<Outcome, String> {
             .filter(|e: &&Value| {
                 e["allDay"] != json!(true)
                     && e["myStatus"] != json!("declined")
-                    && parse_local(e["start"].as_str().unwrap_or("")).is_some_and(|d| local_day(&d) == day)
+                    && parse_local(e["start"].as_str().unwrap_or("")).is_some_and(|d| d.date() == day)
             })
             .collect();
         evs.sort_by(|a, b| a["start"].as_str().cmp(&b["start"].as_str()));
@@ -413,7 +405,7 @@ async fn set_task(core: &Arc<Core>, chat: i64, args: &[String]) -> Result<Outcom
 }
 
 async fn hours(core: &Arc<Core>, chat: i64) -> Result<Outcome, String> {
-    let month = now().format("%Y-%m").to_string();
+    let month = dates::now_local().strftime("%Y-%m").to_string();
     let r = async {
         let ts = get(core, &format!("/dashboard/timesheet?month={month}")).await?;
         let pts = get(core, "/dashboard/points").await?;
@@ -579,7 +571,7 @@ async fn sessions(core: &Arc<Core>, chat: i64) -> Result<Outcome, String> {
     if all.is_empty() {
         return fail(core, chat, i18n::t("No Claude sessions yet", "ยังไม่มี Claude session")).await;
     }
-    let now_s = now().timestamp();
+    let now_s = jiff::Timestamp::now().as_second();
     let mut lines = vec![i18n::t("Latest Claude sessions", "Claude session ล่าสุด").to_string()];
     for (id, title, project, at) in all.iter().take(8) {
         lines.push(format!(

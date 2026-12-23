@@ -498,6 +498,10 @@ table.t tr.clickable {
   background: var(--panel3);
   border-color: var(--accent);
 }
+.filter-chip.replaced {
+  color: var(--muted);
+  text-decoration: line-through;
+}
 .filter-add {
   font-size: var(--fs-sm);
   background: none;

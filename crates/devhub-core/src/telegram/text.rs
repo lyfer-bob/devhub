@@ -151,14 +151,13 @@ pub fn relative_time(unix_seconds: i64, now_seconds: i64) -> String {
     if days < 30 {
         return crate::tr!("{days} days", "{days} วัน");
     }
-    use chrono::{Datelike, TimeZone};
     const MONTHS_TH: [&str; 12] = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."];
     const MONTHS_EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    match chrono::Local.timestamp_opt(unix_seconds, 0).single() {
+    match jiff::Timestamp::from_second(unix_seconds).ok().map(crate::dates::to_local) {
         Some(d) if crate::i18n::is_th() => {
-            format!("{} {} {:02}", d.day(), MONTHS_TH[d.month0() as usize], (d.year() + 543) % 100)
+            format!("{} {} {:02}", d.day(), MONTHS_TH[d.month() as usize - 1], (d.year() + 543) % 100)
         }
-        Some(d) => format!("{} {} {:02}", d.day(), MONTHS_EN[d.month0() as usize], d.year() % 100),
+        Some(d) => format!("{} {} {:02}", d.day(), MONTHS_EN[d.month() as usize - 1], d.year() % 100),
         None => String::new(),
     }
 }

@@ -42,6 +42,10 @@ export function versions(read) {
       `Cargo.lock (${c})`,
       lock.match(new RegExp(`name = "${c}"\\r?\\nversion = "([^"]+)"`))?.[1],
     ]),
+    [
+      'docs/demo.html (sidebar)',
+      read('docs/demo.html').match(/<small[^>]*>v(\d+\.\d+\.\d+) · local</)?.[1],
+    ],
     ['README.md (badge)', read('README.md').match(/badge\/version-(\d+\.\d+\.\d+)-/)?.[1]],
   ];
 }

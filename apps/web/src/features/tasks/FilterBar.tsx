@@ -90,22 +90,31 @@ function chipLabel(b: TaskBoard, c: FilterCond, target: PropertyMeta[] | undefin
   }
 }
 
+const replacedNote = () =>
+  t(
+    'Not used now: the person picked at the top comes first',
+    'ตอนนี้ไม่ได้ใช้ เพราะใช้คนที่เลือกไว้ด้านบนแทน',
+  );
+
 function Chip({
   b,
   c,
   active,
+  replaced,
   onClick,
 }: {
   b: TaskBoard;
   c: FilterCond;
   active: boolean;
+  replaced: boolean;
   onClick: () => void;
 }) {
   const to = b.schema.find((x) => x.id === c.propId)?.relationTo;
   const target = useTargetSchema(c.kind === 'related' ? to : undefined);
   return (
     <button
-      className={`filter-chip${active ? ' on' : ''}`}
+      className={`filter-chip${active ? ' on' : ''}${replaced ? ' replaced' : ''}`}
+      title={replaced ? replacedNote() : undefined}
       aria-expanded={active}
       data-testid="filter-chip"
       onClick={onClick}
@@ -173,11 +182,13 @@ function Checks({
 function Editor({
   b,
   c,
+  replaced,
   onChange,
   onRemove,
 }: {
   b: TaskBoard;
   c: FilterCond;
+  replaced: boolean;
   onChange: (c: FilterCond) => void;
   onRemove: () => void;
 }) {
@@ -249,13 +260,24 @@ function Editor({
           {t('Remove this filter', 'ลบตัวกรองนี้')}
         </Button>
       </div>
+      {replaced && <p className="hint">{replacedNote()}</p>}
       {body}
     </div>
   );
 }
 
 /** Notion-style filter chips above the board; saved by the core. */
-export function FilterBar({ board: b, shown }: { board: TaskBoard; shown: number }) {
+export function FilterBar({
+  board: b,
+  shown,
+  replaced,
+}: {
+  board: TaskBoard;
+  shown: number;
+  /** The people property whose conditions the top bar's person filter takes over. */
+  replaced: string | null;
+}) {
+  const isReplaced = (c: FilterCond) => c.kind === 'person' && c.propId === replaced;
   const f: TaskFilter = useActiveFilter(b) ?? { on: true, conds: [] };
   const [editing, setEditing] = useState<number | null>(null);
   const addable = b.schema.filter((p) => KIND_OF[p.type]);
@@ -324,6 +346,7 @@ export function FilterBar({ board: b, shown }: { board: TaskBoard; shown: number
               b={b}
               c={c}
               active={editing === i}
+              replaced={isReplaced(c)}
               onClick={() => setEditing(editing === i ? null : i)}
             />
           ))}
@@ -353,6 +376,7 @@ export function FilterBar({ board: b, shown }: { board: TaskBoard; shown: number
         <Editor
           b={b}
           c={f.conds[editing]}
+          replaced={isReplaced(f.conds[editing])}
           onChange={(c) => setConds(f.conds.map((x, i) => (i === editing ? c : x)))}
           onRemove={() => {
             setConds(f.conds.filter((_, i) => i !== editing));

@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::api::model::js_take;
+use crate::dates::{iso_ms, now_ms};
 use crate::i18n;
 use crate::secrets::names;
 use crate::{Body, Core, Response};
@@ -82,14 +83,6 @@ pub struct Telegram {
     running: tokio::sync::Mutex<Option<Running>>,
     client: Mutex<Option<Client>>,
     pub(crate) bot: Mutex<bot::BotState>,
-}
-
-fn now_ms() -> i64 {
-    time::OffsetDateTime::now_utc().unix_timestamp_nanos() as i64 / 1_000_000
-}
-
-fn iso_ms(ms: i64) -> String {
-    crate::google::iso_ms(ms)
 }
 
 /// Outcome of one command, for the audit log.

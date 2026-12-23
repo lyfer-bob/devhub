@@ -17,6 +17,7 @@ const repo = (over = {}) => {
     'Cargo.lock': ['devhub', 'devhub-core', 'devhub-testserver']
       .map((c) => `[[package]]\nname = "${c}"\nversion = "${v}"\n`)
       .join('\n'),
+    'docs/demo.html': `<small class="num" title="DevHub version">v${v} · local</small>`,
     'README.md': `![Version](https://img.shields.io/badge/version-${v}-6C5CE7)`,
     'CHANGELOG.md': `# Changelog\n\n## ${v} — 2026-01-02\n\n- New\n\n## 1.1.0 — 2026-01-01\n\n- Old\n`,
     ...over,
@@ -31,6 +32,7 @@ test('a complete release passes', () => {
 
 test('one file left on another version fails', () => {
   assert.match(problems({ 'README.md': 'version-1.1.0-' })[0], /README/);
+  assert.match(problems({ 'docs/demo.html': '<small>v1.1.0 · local</small>' })[0], /demo/);
   assert.match(
     problems({ 'apps/desktop/src-tauri/tauri.conf.json': '{"version":"1.1.0"}' })[0],
     /tauri/,

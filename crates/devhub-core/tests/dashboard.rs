@@ -656,18 +656,20 @@ async fn points_with_reasons_and_configurable_thresholds() {
             a["points"].as_f64(),
             a["difficulty"]["source"].as_str()
         ),
-        (Some(20.0), Some(13.25), Some("notion"))
+        (Some(20.0), Some(4.75), Some("notion"))
     );
     // 02/12 had 2 h OT (10 h → 2.5 points): 8 h × 3 vs 2 h × 4.
     assert!(a["why"][1].as_str().unwrap().contains("2 of the day's 2.5 points"), "{a}");
     let c = task(&b, "DEV-143");
     assert_eq!(
         (c["hours"].as_f64(), c["points"].as_f64(), c["days"].as_i64()),
-        (Some(6.0), Some(5.25), Some(2))
+        (Some(6.0), Some(1.75), Some(2))
     );
-    // The days ahead (12 points) go to the same tasks by hours × difficulty: the sprint adds up.
-    assert_eq!(b["total"], 18.5);
-    // 10 weekdays − 1 leave day = 9 × 2, plus 2 h OT ÷ 4.
+    // So far: Monday is the Break Down day, Thursday sick leave; Tue, Wed, Fri = 3 × 2 + 2 h OT ÷ 4.
+    // The days ahead give nothing yet.
+    assert_eq!(b["total"], 6.5);
+    assert_eq!((b["capacity"]["soFar"].as_f64(), b["capacity"]["daysSoFar"].as_i64()), (Some(6.5), Some(3)));
+    // The whole sprint: 10 weekdays − Break Down − 1 leave day = 8 × 2, plus the OT.
     assert_eq!(
         (
             b["capacity"]["normal"].as_f64(),
@@ -675,7 +677,7 @@ async fn points_with_reasons_and_configurable_thresholds() {
             b["capacity"]["points"].as_f64(),
             b["capacity"]["leaveDays"].as_i64()
         ),
-        (Some(18.0), Some(0.5), Some(18.5), Some(1))
+        (Some(16.0), Some(0.5), Some(16.5), Some(1))
     );
     // A day never holds more than its points: each day's tasks add up to at most 2 (+ OT).
     assert!(b["total"].as_f64() <= b["capacity"]["points"].as_f64());
@@ -685,9 +687,9 @@ async fn points_with_reasons_and_configurable_thresholds() {
             b["history"][4]["number"].as_i64(),
             b["history"][4]["points"].as_f64()
         ),
-        (Some(24), Some(18.5))
+        (Some(24), Some(6.5))
     );
-    assert_eq!(b["history"][0]["capacity"], 20);
+    assert_eq!(b["history"][0]["capacity"], 18);
     let (_, prev) = t.get("/points?sprint=-1").await;
     assert_eq!(
         (prev["sprint"]["number"].as_i64(), prev["total"].as_f64()),
@@ -701,7 +703,7 @@ async fn points_with_reasons_and_configurable_thresholds() {
         200
     );
     let (_, b) = t.get("/points").await;
-    assert_eq!((b["total"].as_f64(), b["capacity"]["normal"].as_f64()), (Some(37.0), Some(36.0)));
+    assert_eq!((b["total"].as_f64(), b["capacity"]["normal"].as_f64()), (Some(13.0), Some(32.0)));
     assert_eq!(
         call(
             &t.c,
@@ -732,27 +734,27 @@ async fn points_count_only_the_sprints_tasks_in_the_chosen_statuses() {
     let ids: Vec<&str> = b["tasks"].as_array().unwrap().iter().map(|x| x["taskId"].as_str().unwrap()).collect();
     // DEV-143 is in Review: left out, and DEV-141 (In progress) gets those days' points.
     assert_eq!(ids, ["DEV-141"], "{b}");
-    assert_eq!(b["total"], 18.5);
+    assert_eq!(b["total"], 4.5);
     assert_eq!(b["capacity"]["unassigned"], 0);
 
     // No task in the chosen statuses: the days' points are shown as not on any task.
     cfg["pointStatuses"] = json!(["Not started"]); // only a Sprint 102 task is "Not started"
     assert_eq!(call(&t.c, "PUT", "/dashboard/config", Some(cfg.clone())).await.0, 200);
     let (_, b) = t.get("/points").await;
-    assert_eq!((b["total"].as_f64(), b["capacity"]["unassigned"].as_f64()), (Some(0.0), Some(18.5)));
+    assert_eq!((b["total"].as_f64(), b["capacity"]["unassigned"].as_f64()), (Some(0.0), Some(4.5)));
 
     // Statuses that don't exist on the board are ignored.
     cfg["pointStatuses"] = json!(["Doing", "Testing"]);
     assert_eq!(call(&t.c, "PUT", "/dashboard/config", Some(cfg.clone())).await.0, 200);
     let (_, b) = t.get("/points").await;
-    assert_eq!(b["tasks"].as_array().unwrap().len(), 3);
+    assert_eq!(b["tasks"].as_array().unwrap().len(), 2);
     // None chosen (the default): the same.
     cfg["pointStatuses"] = json!([]);
     assert_eq!(call(&t.c, "PUT", "/dashboard/config", Some(cfg)).await.0, 200);
     let (_, b) = t.get("/points").await;
-    // …so every Sprint 103 task counts, the Done one too (it gets a share of the days ahead).
-    assert_eq!(b["tasks"].as_array().unwrap().len(), 3);
-    assert_eq!(b["total"], 18.5);
+    // …so every Sprint 103 task counts; the ones nobody worked on yet have no points.
+    assert_eq!(b["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(b["total"], 4.5);
 }
 
 #[tokio::test]
@@ -833,4 +835,170 @@ async fn a_big_board_is_parsed_once_and_follows_changes() {
     assert!(list[0]["taskId"].is_string() && list[0]["projectCode"].is_string());
     let (_, month) = t.get("/timesheet?month=2026-12").await;
     assert_eq!(month["tasks"], Value::Null);
+}
+
+/// A colleague's task in Sprint 103 (`sprint` is the Notion page of that sprint).
+async fn add_their_task(t: &T, title: &str, status: &str, diff: &str, sprint: &Value, who: &[&str]) -> Value {
+    let props = json!({
+        "Name": { "title": [{ "type": "text", "text": { "content": title }, "plain_text": title }] },
+        "Status": { "status": { "id": status } },
+        "Assignee": { "people": who.iter().map(|id| json!({ "id": id })).collect::<Vec<_>>() },
+        "Difficulty": { "select": { "id": diff } },
+        "Sprint": { "relation": [sprint] },
+    });
+    let page = t.f.control("notion/add", json!({ "ds": TASKS_DS, "props": props })).await;
+    assert!(page["id"].is_string(), "{page}");
+    page
+}
+
+/// The Tasks filter follows Notion's current sprint and holds only my tasks; the colleague has
+/// two tasks of their own in it and one with me.
+async fn team() -> T {
+    let t = setup().await;
+    let mine: String =
+        t.c.db
+            .conn()
+            .query_row("SELECT data FROM notion_pages WHERE data LIKE '%Refactor auth%'", [], |r| r.get(0))
+            .unwrap();
+    let id = serde_json::from_str::<Value>(&mine).unwrap()["id"].as_str().unwrap().to_string();
+    let page = t.f.control("notion/page", json!({ "id": id })).await;
+    let sprint = page["properties"]["Sprint"]["relation"][0].clone();
+    assert!(sprint["id"].is_string(), "{page}");
+    add_their_task(&t, "Their big task", "st-doing", "df-4", &sprint, &[COLLEAGUE]).await;
+    add_their_task(&t, "Their small task", "st-review", "df-2", &sprint, &[COLLEAGUE]).await;
+    add_their_task(&t, "Shared task", "st-doing", "df-3", &sprint, &[ME, COLLEAGUE]).await;
+    // Saving the filter starts a sync too, so the tasks are there first.
+    let body = json!({ "on": true, "conds": [
+        { "kind": "person", "propId": "p-assignee", "userIds": [ME] },
+        { "kind": "related", "propId": "p-sprint", "targetPropId": "p-sprint-status", "optionIds": ["sp-current"] }] });
+    assert_eq!(call(&t.c, "PUT", "/tasks/filter", Some(body)).await.0, 200);
+    t.c.notion.sync(&t.c, true).await.unwrap();
+    t
+}
+
+fn titles(rows: &Value) -> std::collections::BTreeSet<String> {
+    rows.as_array().unwrap().iter().map(|x| x["title"].as_str().unwrap().to_string()).collect()
+}
+
+fn set(names: &[&str]) -> std::collections::BTreeSet<String> {
+    names.iter().map(|s| s.to_string()).collect()
+}
+
+#[tokio::test]
+async fn the_person_filter_lists_who_has_tasks() {
+    let t = team().await;
+    let (s, b) = t.get("/people").await;
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(b["property"], "Assignee");
+    let list = b["people"].as_array().unwrap();
+    // The user first, then by name; each person once however many tasks they have.
+    assert_eq!(list.len(), 2, "{b}");
+    assert_eq!((list[0]["id"].as_str(), list[0]["me"].as_bool()), (Some(ME), Some(true)));
+    assert_eq!(list[1], json!({ "id": COLLEAGUE, "name": "Fuse", "me": false }));
+    assert_eq!(b["filtered"], json!([list[0]["name"]]));
+}
+
+#[tokio::test]
+async fn points_are_worked_out_again_for_the_picked_person() {
+    let t = team().await;
+    let person = |id: &str| format!("/points?person={id}");
+    let (_, unset) = t.get("/points").await;
+    // Nobody picked: the Tasks filter names me, so only my tasks share my points.
+    assert_eq!(unset["person"], Value::Null);
+    assert_eq!(
+        titles(&unset["tasks"]),
+        set(&["Refactor auth middleware", "Add export to CSV", "Shared task"])
+    );
+    let (_, all) = t.get("/points?person=everyone").await;
+    assert_eq!((all["tasks"].as_array().unwrap().len(), all["total"].as_f64()), (3, Some(4.5)));
+    let (s, theirs) = t.get(&person(COLLEAGUE)).await;
+    assert_eq!(s, 200, "{theirs}");
+    assert_eq!((theirs["person"]["name"].as_str(), theirs["own"].as_bool()), (Some("Fuse"), Some(false)));
+    assert_eq!(titles(&theirs["tasks"]), set(&["Their big task", "Their small task", "Shared task"]));
+    // My sick leave and OT are not theirs. The sprint started on Tuesday (Break Down) and today is
+    // Friday: Wed, Thu, Fri = 3 man-days × 2 = 6, of the 18 the whole sprint can give.
+    assert_eq!(theirs["capacity"]["points"], 18, "{}", theirs["capacity"]);
+    assert_eq!((theirs["capacity"]["leaveDays"].as_i64(), theirs["total"].as_f64()), (Some(0), Some(6.0)));
+    assert_eq!(theirs["capacity"]["daysSoFar"], 3);
+    assert_eq!(theirs["history"][4]["points"], 6);
+    assert_eq!(theirs["totalTasks"], 3);
+
+    let (_, mine) = t.get(&person(ME)).await;
+    assert_eq!(mine["own"], true);
+    assert_eq!(
+        titles(&mine["tasks"]),
+        set(&["Refactor auth middleware", "Add export to CSV", "Shared task"])
+    );
+    assert_eq!((mine["capacity"]["leaveDays"].as_i64(), mine["total"].as_f64()), (Some(1), Some(4.5)));
+
+    // Their leave: a Notion row with their name, and a calendar event with their name.
+    add_leave(&t, "2026-12-07", "lv-annual", &[COLLEAGUE], false).await;
+    t.c.notion.sync(&t.c, true).await.unwrap();
+    set_events(
+        &t.c,
+        &[
+            ev("Fuse (Kote) Leave", "2026-12-08", "2026-12-09", json!({})),
+            ev("Vacation leave", "2026-12-09", "2026-12-10", json!({ "attendees": [] })), // mine
+        ],
+    );
+    let (_, theirs) = t.get(&person(COLLEAGUE)).await;
+    assert_eq!((theirs["capacity"]["leaveDays"].as_i64(), theirs["total"].as_f64()), (Some(2), Some(6.0)));
+    assert_eq!(theirs["capacity"]["points"], 14, "leave ahead lowers what the sprint can give, not the points so far");
+    let (_, mine) = t.get(&person(ME)).await;
+    assert_eq!((mine["capacity"]["leaveDays"].as_i64(), mine["total"].as_f64()), (Some(2), Some(4.5)));
+    // A leave day that has passed does take its 2 points away.
+    set_events(&t.c, &[ev("Fuse Leave", "2026-12-02", "2026-12-03", json!({}))]);
+    let (_, theirs) = t.get(&person(COLLEAGUE)).await;
+    assert_eq!((theirs["capacity"]["daysSoFar"].as_i64(), theirs["total"].as_f64()), (Some(2), Some(4.0)));
+
+    // Someone without tasks: nothing on a task, and no error.
+    let (s, none) = t.get(&person("aaaaaaaa-0000-4000-8000-00000000ffff")).await;
+    assert_eq!((s, none["tasks"].as_array().unwrap().len(), none["total"].as_f64()), (200, 0, Some(0.0)));
+    // Not an id.
+    for bad in ["a%20b", "x%27--", &"a".repeat(65)] {
+        assert_eq!(t.get(&person(bad)).await.0, 400, "{bad}");
+    }
+}
+
+#[tokio::test]
+async fn overview_follows_the_person_and_keeps_my_own_work_mine() {
+    let t = team().await;
+    let get = |who: &'static str| {
+        let t = &t;
+        async move { t.get(&format!("/overview?person={who}")).await.1 }
+    };
+    let (_, unset) = t.get("/overview").await;
+    assert_eq!(
+        titles(&unset["sprint"]["tasks"]),
+        set(&["Refactor auth middleware", "Add export to CSV", "Upgrade Node to 24", "Shared task"])
+    );
+    let theirs = get(COLLEAGUE).await;
+    assert_eq!(titles(&theirs["sprint"]["tasks"]), set(&["Their big task", "Their small task", "Shared task"]));
+    assert_eq!((theirs["own"].as_bool(), theirs["leaveYear"].clone()), (Some(false), json!([])));
+    let commits = |o: &Value| o["commits"].as_array().unwrap().iter().map(|c| c["count"].as_i64().unwrap()).sum::<i64>();
+    assert_eq!(commits(&theirs), 0, "commits on this computer are mine");
+    assert!(commits(&get(ME).await) > 0);
+    assert_eq!(get("everyone").await["sprint"]["tasks"].as_array().unwrap().len(), 6);
+
+    // Looking at someone else never changes my timesheet, and their marks are not mine.
+    let (_, ts) = t.get("/timesheet?month=2026-12").await;
+    assert!(!ts["days"].to_string().contains("Their big task"), "{ts}");
+}
+
+#[tokio::test]
+async fn until_the_user_says_who_they_are_nobody_gets_their_work() {
+    let t = team().await;
+    assert_eq!(call(&t.c, "PUT", "/tasks/filter", Some(json!({ "on": true, "conds": [] }))).await.0, 200);
+    let mine = format!("/overview?person={ME}");
+    let (_, o) = t.get(&mine).await;
+    assert_eq!(o["own"], false);
+    let (_, b) = t.get("/people").await;
+    assert!(b["people"].as_array().unwrap().iter().all(|p| p["me"] == false), "{b}");
+    // "This is me".
+    let set = json!({ "personFilter": { "me": ME, "pages": {} } });
+    assert_eq!(call(&t.c, "PATCH", "/settings", Some(set)).await.0, 200);
+    let (_, o) = t.get(&mine).await;
+    assert_eq!((o["own"].as_bool(), o["leaveYear"][0]["type"].as_str()), (Some(true), Some("Sick leave")));
+    let (_, theirs) = t.get(&format!("/overview?person={COLLEAGUE}")).await;
+    assert_eq!(theirs["own"], false);
 }

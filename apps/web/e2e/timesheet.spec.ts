@@ -1,7 +1,7 @@
 // Runs after tasks.spec.ts (alphabetical): it maps the Leave / OT databases too, and the
 // Tasks mapping outlives the run.
 import { expect, test, type Page } from '@playwright/test';
-import { E2E_TOKEN } from '../playwright.config';
+import { E2E_TOKEN, sprintSinceLastWeek } from '../playwright.config';
 
 // Fake Notion (DEVHUB_NOTION_FAKE=1) seeds sick leave on the weekday before today and 2 h OT
 // (booked to DEV-143) on the weekday before that. Today the in-progress tasks share 8 h.
@@ -93,6 +93,15 @@ test('dashboard overview and the Timesheet menu', async ({ page }) => {
 });
 
 test('points of the sprint with the reasons', async ({ page }) => {
+  const config = await (await page.request.get('/api/dashboard/config', { headers })).json();
+  expect(
+    (
+      await page.request.put('/api/dashboard/config', {
+        headers,
+        data: { ...config, ...sprintSinceLastWeek() },
+      })
+    ).ok(),
+  ).toBe(true);
   await page.goto(`/dashboard#token=${E2E_TOKEN}`);
   await page.getByRole('radio', { name: 'Sprint points' }).click();
   await expect(page.getByTestId('sprint-title')).toContainText('Sprint');
@@ -101,6 +110,8 @@ test('points of the sprint with the reasons', async ({ page }) => {
   await table.locator('tbody tr').first().click();
   await expect(page.getByTestId('pts-why')).toContainText("of the day's");
   await expect(page.getByTestId('pts-capacity')).toContainText(/\d+ days × 2/);
+  // Points only for the days up to today.
+  await expect(page.getByTestId('pts-total')).toContainText(/Up to today: \d+ man-days? × 2/);
   await expect(page.getByTestId('pts-total')).toContainText('/');
   await expect(page.getByTestId('pts-chart').locator('rect:not([data-cap])')).toHaveCount(5);
   // Summary for the lead, one line per task, and a Copy button.

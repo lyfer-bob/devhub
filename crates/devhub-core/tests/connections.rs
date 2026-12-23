@@ -122,9 +122,9 @@ async fn github_row_alone_counts_and_google_needs_its_refresh_token() {
 #[tokio::test]
 async fn settings_round_trip() {
     let (c, _d, _) = setup(false);
-    assert_eq!(call(&c, "GET", "/settings", None).await.1, json!({ "claudeUpdate": true, "language": "en" }));
+    assert_eq!(call(&c, "GET", "/settings", None).await.1, json!({ "claudeUpdate": true, "language": "en", "personFilter": { "pages": {} } }));
     let (_, v) = call(&c, "PATCH", "/settings", Some(json!({ "claudeUpdate": false }))).await;
-    assert_eq!(v, json!({ "claudeUpdate": false, "language": "en" }));
+    assert_eq!(v, json!({ "claudeUpdate": false, "language": "en", "personFilter": { "pages": {} } }));
 }
 
 #[tokio::test]
