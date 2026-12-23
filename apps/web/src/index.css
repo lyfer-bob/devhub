@@ -1,0 +1,29 @@
+@import 'tailwindcss';
+@import '@devhub/ui/tokens.css';
+@import '@devhub/ui/components.css';
+
+@source '../../../packages/ui/src';
+
+/* Expose design tokens to Tailwind utilities (bg-panel, text-muted, border-border2 …). */
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-panel2: var(--panel2);
+  --color-panel3: var(--panel3);
+  --color-border: var(--border);
+  --color-border2: var(--border2);
+  --color-text: var(--text);
+  --color-muted: var(--muted);
+  --color-faint: var(--faint);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-accent-text: var(--accent-text);
+  --color-green: var(--green);
+  --color-yellow: var(--yellow);
+  --color-red: var(--red);
+  --color-blue: var(--blue);
+  --color-pink: var(--pink);
+  --font-sans: var(--font-ui);
+  --font-mono: var(--font-mono);
+  --radius-card: var(--radius);
+}

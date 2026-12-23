@@ -1,0 +1,52 @@
+{
+  "name": "@devhub/web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p tsconfig.json && vite build && node scripts/check-bundle.mjs",
+    "preview": "vite preview",
+    "lint": "eslint src e2e scripts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "e2e": "playwright test",
+    "perf": "DEVHUB_PERF=1 playwright test -c playwright.perf.config.ts",
+    "screenshots": "DEVHUB_SCREENSHOTS=1 playwright test -c playwright.screenshots.config.ts",
+    "build:perf": "tsc -p tsconfig.json && vite build --mode perf --outDir dist-perf"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/language-data": "^6.5.2",
+    "@codemirror/merge": "^6.13.0",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
+    "@devhub/shared": "workspace:*",
+    "@devhub/ui": "workspace:*",
+    "@lezer/highlight": "^1.2.5",
+    "@radix-ui/react-dialog": "^1.3.1",
+    "@tanstack/react-query": "^5.108.4",
+    "@tanstack/react-router": "^1.170.46",
+    "@tanstack/react-virtual": "^3.14.31",
+    "@tauri-apps/api": "^2.13.0",
+    "cmdk": "^1.1.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@tailwindcss/vite": "^4.3.5",
+    "@testing-library/react": "^16.3.3",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "jsdom": "^31.0.1",
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,536 @@
+/* Tasks (Notion), from demo.html (.board, .col, .kcard) plus table, calendar and drawer. */
+.board {
+  display: grid;
+  gap: 14px;
+  align-items: start;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+.board .col {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 10px;
+  min-height: 200px;
+  transition: 0.15s;
+}
+.board .col.over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.col-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px 10px;
+  font-weight: 600;
+}
+.col-h .cnt {
+  color: var(--muted);
+  font-weight: 500;
+}
+.col-h .sdot,
+.board .sdot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+.kcard {
+  background: var(--panel2);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  cursor: grab;
+  transition:
+    transform 0.12s,
+    box-shadow 0.12s,
+    border-color 0.12s;
+}
+.kcard:hover,
+.kcard:focus-visible {
+  border-color: var(--border2);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow);
+  outline: none;
+}
+.kcard.dragging {
+  opacity: 0.4;
+}
+.kcard .top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+  margin-bottom: 5px;
+}
+.kcard .pts {
+  margin-left: auto;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--panel3);
+  border-radius: 10px;
+  padding: 0 7px;
+}
+.kcard .kt {
+  overflow-wrap: anywhere;
+}
+.kcard .ft {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+.task-search {
+  width: 220px;
+}
+.new-task {
+  margin-bottom: 14px;
+  gap: 8px;
+  max-width: 640px;
+}
+.tasks-error {
+  margin-bottom: 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--red);
+  background: var(--red-soft);
+  color: var(--red);
+}
+
+/* Table */
+.th-btn,
+.link-btn {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+.link-btn:hover {
+  color: var(--accent-text);
+}
+table.t tr.clickable {
+  cursor: pointer;
+}
+
+/* Month calendar */
+.mcal {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  border-top: 1px solid var(--border);
+}
+.mcal-h {
+  padding: 6px 8px;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  border-bottom: 1px solid var(--border);
+}
+.mcal-d {
+  min-height: 96px;
+  padding: 4px 6px 6px;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.mcal-d:nth-child(7n) {
+  border-right: 0;
+}
+.mcal-d.out {
+  background: var(--panel2);
+  color: var(--faint);
+}
+.mcal-n {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.mcal-d.today .mcal-n {
+  color: #fff;
+  background: var(--accent);
+  border-radius: 10px;
+  padding: 0 6px;
+  align-self: flex-start;
+}
+.mcal-t {
+  border: 0;
+  border-left: 3px solid var(--muted);
+  background: var(--panel3);
+  color: var(--text);
+  border-radius: 4px;
+  padding: 2px 6px;
+  font: inherit;
+  font-size: var(--fs-xs);
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mcal-t.done {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+
+/* Drawer */
+.drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: min(760px, 100vw);
+  background: var(--panel);
+  border-left: 1px solid var(--border2);
+  box-shadow: var(--shadow);
+  z-index: 51;
+  padding: 14px 48px 40px;
+  overflow: auto;
+  animation: slide-in 0.14s ease-out;
+}
+@keyframes slide-in {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+}
+.drawer-top {
+  margin: 0 -32px 8px;
+}
+.drawer-title {
+  margin: 18px 0 14px;
+}
+.title-input {
+  display: block;
+  width: 100%;
+  resize: none;
+  overflow: hidden;
+  font: inherit;
+  font-size: var(--fs-2xl);
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--text);
+  border: 0;
+  outline: none;
+  background: transparent;
+  padding: 2px 0;
+  border-radius: 4px;
+}
+.title-input:hover,
+.title-input:focus {
+  background: var(--panel2);
+}
+.drawer-title .input {
+  font-size: var(--fs-xl);
+  font-weight: 700;
+  border-color: transparent;
+  background: transparent;
+}
+
+/* Property list, Notion-like: icon + name on the left, value on the right */
+.props {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  gap: 1px 8px;
+  align-items: start;
+}
+.prop {
+  display: contents;
+}
+.prop-k {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: var(--fs-base);
+  min-height: 32px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.prop-i {
+  width: 18px;
+  text-align: center;
+  font-size: var(--fs-base);
+  opacity: 0.8;
+  flex: none;
+}
+.prop-v {
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  font-size: var(--fs-base);
+}
+.prop-v > * {
+  min-width: 0;
+}
+.prop-ro {
+  color: var(--text);
+  overflow-wrap: anywhere;
+  padding: 0 6px;
+}
+.prop-empty {
+  color: var(--faint);
+  padding: 0 6px;
+}
+.prop-input.input {
+  border-color: transparent;
+  background: transparent;
+  height: 30px;
+  padding: 0 6px;
+}
+.prop-input.input::placeholder {
+  color: var(--faint);
+}
+.prop-input.input:hover {
+  background: var(--panel2);
+}
+.prop-input.input:focus {
+  background: var(--panel2);
+  border-color: var(--border2);
+}
+.prop-check {
+  margin-left: 6px;
+  width: 16px;
+  height: 16px;
+}
+.pill-select {
+  --pill: var(--muted);
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  font: inherit;
+  font-size: var(--fs-base);
+  color: var(--pill);
+  background: color-mix(in srgb, var(--pill) 16%, transparent);
+  border-radius: 4px;
+  padding: 2px 8px;
+  cursor: pointer;
+  max-width: 100%;
+}
+.pill-select.status {
+  border-radius: 999px;
+  padding-left: 22px;
+  background-image: radial-gradient(circle, var(--pill) 3.5px, transparent 4px);
+  background-color: color-mix(in srgb, var(--pill) 16%, transparent);
+  background-repeat: no-repeat;
+  background-position: 9px center;
+  background-size: 9px 9px;
+}
+.pill-select.empty {
+  color: var(--faint);
+  background: transparent;
+  padding-left: 6px;
+}
+.pill-select.link {
+  --pill: var(--text);
+  background: transparent;
+  text-decoration: underline;
+  text-decoration-color: var(--border2);
+  text-underline-offset: 3px;
+  padding-left: 6px;
+}
+.pill-select:hover {
+  filter: brightness(1.15);
+}
+.pill-select option {
+  color: var(--text);
+  background: var(--panel);
+}
+.prop-people {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--text);
+  padding: 4px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  text-align: left;
+}
+.prop-people:hover {
+  background: var(--panel2);
+}
+.person {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.p-avatar {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid var(--border2);
+  display: inline-grid;
+  place-items: center;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  flex: none;
+}
+.prop-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 0 6px;
+}
+.prop-link {
+  text-decoration: underline;
+  text-decoration-color: var(--border2);
+  text-underline-offset: 3px;
+}
+.props-more {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-base);
+  padding: 6px 0;
+  cursor: pointer;
+}
+.props-more:hover {
+  color: var(--text);
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 6px;
+}
+.chip {
+  border: 1px solid var(--border2);
+  background: none;
+  border-radius: 12px;
+  padding: 1px 9px;
+  font: inherit;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  opacity: 0.55;
+}
+.chip.on {
+  opacity: 1;
+  background: var(--panel3);
+}
+.start-box {
+  margin-top: 16px;
+  padding: 12px;
+}
+.drawer-sec {
+  margin-top: 22px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+.drawer-h {
+  font-weight: 600;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+/* Page body (markdown → React) */
+.task-body {
+  font-size: var(--fs-md);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.cmt {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+.cmt-t {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin-top: 2px;
+}
+
+/* Mapping setup */
+.map-setup {
+  max-width: 720px;
+}
+.map-row {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.map-sep {
+  margin: 16px 0 10px;
+  font-weight: 600;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* Notion-style view filter */
+.filter-bar {
+  margin-bottom: 12px;
+}
+.filter-chip {
+  border: 1px solid var(--border);
+  background: var(--panel2);
+  color: var(--accent);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.filter-chip:hover,
+.filter-chip.on {
+  background: var(--panel3);
+  border-color: var(--accent);
+}
+.filter-add {
+  font-size: var(--fs-sm);
+  background: none;
+  color: var(--muted);
+  border: 1px dashed var(--border);
+  border-radius: 999px;
+  padding: 3px 8px;
+}
+.filter-editor {
+  margin-top: 8px;
+  padding: 10px 14px;
+  max-width: 460px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.filter-checks {
+  max-height: 280px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.filter-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 4px 2px 18px;
+  font-size: var(--fs-base);
+  cursor: pointer;
+}
+.filter-check.group {
+  padding-left: 0;
+  font-weight: 600;
+  margin-top: 4px;
+}

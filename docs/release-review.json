@@ -1,0 +1,13 @@
+{
+  "version": "1.0.0",
+  "source": "6369566517d8cb7c",
+  "reviewed": [
+    "source",
+    "demo",
+    "screenshots",
+    "comments",
+    "docs",
+    "config",
+    "security"
+  ]
+}

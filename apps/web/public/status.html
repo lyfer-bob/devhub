@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>DevHub</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #0b0c10;
+        color: #9ba1b3;
+        font:
+          13px/1.6 system-ui,
+          -apple-system,
+          'Segoe UI',
+          sans-serif;
+      }
+      @media (prefers-color-scheme: light) {
+        html,
+        body {
+          background: #f6f7f9;
+          color: #555b6a;
+        }
+      }
+      body {
+        display: grid;
+        place-items: center;
+        text-align: center;
+      }
+      b {
+        display: block;
+        font-size: 15px;
+        margin-bottom: 4px;
+      }
+      section {
+        display: none;
+        max-width: 420px;
+      }
+      section:target,
+      body:not(:has(section:target)) #starting {
+        display: block;
+      }
+    </style>
+  </head>
+  <!-- No script on purpose: the shell links to #already or #failed and CSS shows that part. -->
+  <body>
+    <section id="starting">Starting DevHub… · กำลังเปิด DevHub…</section>
+    <section id="already">
+      <b>Another DevHub is using this data</b>
+      Quit the one that is running, then open this app again.
+      <p lang="th">มี DevHub อีกตัวใช้ข้อมูลชุดนี้อยู่ ปิดตัวที่รันอยู่แล้วเปิดแอปนี้ใหม่อีกครั้ง</p>
+    </section>
+    <section id="failed">
+      <b>DevHub could not start</b>
+      Quit the app and open it again. If it still fails, look in desktop.log (macOS:
+      ~/Library/Logs/tech.devhub.app, Windows: %LOCALAPPDATA%\tech.devhub.app\logs).
+      <p lang="th">เปิด DevHub ไม่สำเร็จ ปิดแอปแล้วเปิดใหม่ ถ้ายังไม่ได้ ดูในไฟล์ desktop.log</p>
+    </section>
+  </body>
+</html>

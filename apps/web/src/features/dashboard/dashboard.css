@@ -1,0 +1,280 @@
+/* Dashboard, from demo.html (.hm, .hcell, .bar-row) plus override editing. */
+.grid.dash-pts {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr);
+  align-items: start;
+}
+.grid.dash-ts {
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  align-items: start;
+}
+.dash-side {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.dash-ts .card-h .legend {
+  margin-left: auto;
+  gap: 12px;
+  font-weight: 400;
+  font-size: var(--fs-sm);
+}
+.why-row td {
+  background: var(--panel2);
+}
+.why-row ul {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+
+.hm {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+}
+.hm .dh {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  text-align: center;
+  padding-bottom: 2px;
+}
+.hcell {
+  aspect-ratio: 1.25;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: none;
+  padding: 6px 7px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+  text-align: left;
+  transition: 0.12s;
+  font-size: var(--fs-xs);
+  position: relative;
+  min-width: 0;
+}
+.hcell:hover {
+  border-color: var(--accent);
+}
+.hcell.sel {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.hcell .d {
+  color: var(--muted);
+}
+.hcell .h {
+  font-weight: 600;
+  font-size: var(--fs-base);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.hcell .h .muted {
+  font-weight: 400;
+  font-size: var(--fs-xs);
+}
+.hcell.work {
+  background: var(--accent-soft);
+}
+.hcell.leave {
+  background: var(--yellow-soft);
+}
+.hcell.hol {
+  background: var(--blue-soft);
+}
+.hcell.bd {
+  background: color-mix(in srgb, var(--green) 34%, transparent);
+  border-color: color-mix(in srgb, var(--green) 55%, transparent);
+}
+.lbl-bd {
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--green);
+}
+.hcell.ot,
+.hcell.has-ot {
+  background: var(--green-soft);
+}
+.hcell.off,
+.hcell.future {
+  opacity: 0.45;
+}
+.hcell.nodata {
+  border-style: dashed;
+}
+.hcell.empty {
+  border: 0;
+  background: none;
+  cursor: default;
+}
+.lbl-leave {
+  display: block;
+  max-width: 100%;
+  font-size: var(--fs-xs);
+  color: var(--yellow);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hcell.hol .lbl-leave {
+  color: var(--blue);
+}
+
+.bar-row {
+  display: grid;
+  grid-template-columns: 150px 1fr 54px;
+  gap: 10px;
+  align-items: center;
+  padding: 5px 0;
+}
+.bar {
+  height: 10px;
+  border-radius: 5px;
+  background: var(--panel3);
+  overflow: hidden;
+}
+.bar > div {
+  height: 100%;
+  border-radius: 5px;
+}
+.ts-task,
+.ts-pick {
+  flex: 1;
+  min-width: 0;
+}
+.ts-task {
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ts-pick .input {
+  width: 100%;
+}
+.ts-edit > .row {
+  align-items: flex-start;
+}
+.ts-pick-list {
+  max-height: 220px;
+  margin-top: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.ts-pick-list [cmdk-item],
+.ts-pick-note {
+  padding: 6px 10px;
+  font-size: var(--fs-sm);
+}
+.ts-pick-list [cmdk-item] {
+  cursor: pointer;
+}
+.ts-pick-list [cmdk-item][data-selected='true'] {
+  background: var(--panel3);
+}
+.legend > span {
+  gap: 5px;
+}
+.leave-names {
+  display: block;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--fs-xs);
+  color: var(--faint);
+  cursor: pointer;
+  text-align: left;
+}
+.leave-names:hover {
+  color: var(--text);
+}
+.leave-names-edit {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+.leave-names-edit input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--panel2);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-sm);
+}
+
+/* Overview tab */
+.ov {
+  display: grid;
+  gap: 14px;
+}
+.ov-main {
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  align-items: start;
+}
+.ov-list {
+  max-height: 420px;
+  overflow: auto;
+  border-top: 1px solid var(--border);
+}
+.ov-task {
+  cursor: pointer;
+}
+.ov-id {
+  font-size: var(--fs-sm);
+  min-width: 82px;
+}
+.ov-date {
+  min-width: 96px;
+  font-size: var(--fs-sm);
+}
+.spark {
+  display: flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 34px;
+  margin-top: 6px;
+}
+.spark > div {
+  flex: 1;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.spark > div.zero {
+  background: var(--panel3);
+}
+@media (max-width: 1100px) {
+  .ov-main {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Break Down meeting on a leave day: small green tag, top right. */
+.hcell .bd-corner {
+  position: absolute;
+  top: 5px;
+  right: 7px;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--green);
+}
+
+.pts-summary {
+  margin: 0;
+  white-space: pre-wrap;
+  font-size: var(--fs-base);
+  line-height: 1.6;
+  user-select: text;
+}

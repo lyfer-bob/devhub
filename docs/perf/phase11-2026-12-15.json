@@ -1,0 +1,29 @@
+{
+  "measuredAt": "2026-12-15",
+  "build": "Phase 11 architecture (Tauri shell with the Rust core in-process; Node only for the Claude Agent SDK sidecar, started on first Claude use)",
+  "machine": "MacBook (Apple Silicon), macOS 26 (Darwin 25.5)",
+  "appBundleMB": 136,
+  "dmgMB": 48,
+  "shellBinaryMB": 19.5,
+  "sidecarBinaryMB": 122,
+  "rssMB": { "shell": 114, "nodeSidecar": 0, "note": "fresh data folder, 10 s after launch, Claude not used (no sidecar running); WebKit content process not counted, same as the baseline" },
+  "coldStartMs": { "coreReady": [299, 224, 224], "firstIpcFromUi": [508, 419, 418] },
+  "listeningPorts": [],
+  "childProcessesAtIdle": 0,
+  "npmProdPackagesInSidecar": 117,
+  "rustCratesInLockfile": 574,
+  "initialJsGzipKB": 170.6,
+  "budgets": {
+    "pageSwitchMs": { "home": 14, "api": 15, "git": 15, "claude": 15, "tasks": 15, "calendar": 15, "timesheet": 16, "dashboard": 15, "telegram": 14, "connections": 14 },
+    "cmdKMs": [14, 6, 9, 6, 7],
+    "git50k": { "firstRowsMs": 235, "enterToFirstRowMs": 252, "avgFps": 60, "p95FrameMs": 17 },
+    "diff200Files": { "openMs": 313, "editorsMounted": 1, "worstFrameMs": 19, "longTasksMs": [84, 82] }
+  },
+  "tests": {
+    "rust": 163,
+    "e2e": "100 passed, 6 skipped (Chromium + WebKit) against devhub-testserver (real Rust core + fakes)",
+    "fuzzCasesPerRun": 1500,
+    "perf": "3/3"
+  },
+  "method": "release build with identifier tech.devhub.app.perf (the user's Phase 10 app was running), DEVHUB_DATA_DIR = fresh temp folder, separate keychain service; times from the app log ('core ready', 'first IPC'); RSS from ps; ports from lsof"
+}

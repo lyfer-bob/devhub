@@ -1,0 +1,8 @@
+pnpm-lock.yaml
+docs/demo.html
+docs/
+CLAUDE.md
+spikes/**/target/
+spikes/**/gen/
+.claude/
+promo/

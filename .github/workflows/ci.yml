@@ -1,0 +1,42 @@
+name: CI
+on:
+  push:
+  pull_request:
+
+# Public repo: the job token can only read; no secrets are used anywhere.
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # Linux: hosted runners start in seconds. Everything here is OS-independent: tests use
+    # in-memory / test-file secret stores, never a real keychain. macOS-only code paths and the
+    # timing budgets run in macos.yml.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      # Fail fast on anything that must not be public (tokens, .env, DB files).
+      - run: pnpm check:secrets
+      # Own limit: a slow Ubuntu mirror once stalled this step for 40 minutes.
+      - run: pnpm --filter @devhub/web exec playwright install --with-deps chromium webkit
+        timeout-minutes: 15
+      # The Rust core: unit + integration tests (fakes over HTTP, scripted Claude sidecar).
+      - run: cargo clippy -p devhub-core -p devhub-testserver --all-targets -- -D warnings
+      - run: cargo test -p devhub-core
+      # Format, secrets, versions and docs, lint, typecheck, unit tests, E2E (Chromium + WebKit).
+      - run: pnpm check
+      # Production build, including the initial-JS size budget (< 300 KB gzip).
+      - run: pnpm build
+      # Shipped dependencies: fail on high/critical advisories (docs/SECURITY.md).
+      - run: pnpm audit --prod --audit-level high
+      # Rust: advisories (vulnerabilities fail), licences, crates.io only (deny.toml).
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+      - run: cargo install --locked cargo-audit && cargo audit --deny unsound

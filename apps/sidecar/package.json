@@ -1,0 +1,25 @@
+{
+  "name": "@devhub/sidecar",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The Claude sidecar: hosts the Claude Agent SDK for the Rust core over stdio. Shipped as devhub-claude.",
+  "scripts": {
+    "dev": "tsx src/main.ts",
+    "build": "node scripts/bundle.mjs",
+    "build:sea": "node scripts/bundle.mjs --sea",
+    "lint": "eslint src scripts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.335"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "esbuild": "^0.28.2",
+    "postject": "1.0.0-alpha.6",
+    "tsx": "^4.23.15",
+    "vitest": "^5.1.2"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "measuredAt": "2026-12-15",
+  "build": "Phase 10 architecture (Tauri shell + Node SEA sidecar running Hono on 127.0.0.1)",
+  "machine": "MacBook (Apple Silicon), macOS 26 (Darwin 25.5)",
+  "appBundleMB": 132,
+  "shellBinaryMB": 7.6,
+  "sidecarBinaryMB": 119,
+  "rssMB": { "shell": 96, "nodeSidecar": 849, "note": "after hours of use (sync caches loaded); WebKit content process not counted" },
+  "coldStartMs": { "sidecarSpawned": [252, 221, 230], "serverReady": [2678, 23238, 9882] },
+  "listeningPorts": ["127.0.0.1:<random> (Hono API + WebSocket + UI files) for the whole app lifetime"],
+  "npmProdPackagesInServer": 136,
+  "rustCratesInShell": 380,
+  "initialJsGzipBytes": 174027,
+  "e2e": "94 Playwright tests (Chromium + WebKit) against Node server"
+}

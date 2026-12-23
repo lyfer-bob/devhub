@@ -1,0 +1,357 @@
+//! Agent SDK messages (transcript history and live stream) → chat rows. Ids are
+//! stable across both paths, so a live row replaces its streamed draft and a reload shows the same
+//! rows:
+//!   text   `<message.id>:text:<n>`  (n = n-th text block of that API message)
+//!   tool   the tool_use id
+//!   user   the transcript entry uuid
+
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde_json::{json, Map, Value};
+
+use crate::api::model::{js_len, js_take};
+
+pub const TOOL_TEXT: usize = 4000;
+pub const INPUT_STRING: usize = 2000;
+
+/// `s.slice(0, n) + "… (len chars)"` when longer than `n` (JS lengths).
+pub fn short(s: &str, n: usize) -> String {
+    let len = js_len(s);
+    if len > n {
+        crate::tr!("{}… ({len} chars)", "{}… ({len} ตัวอักษร)", js_take(s, n))
+    } else {
+        s.to_string()
+    }
+}
+
+/// Long string values (file contents, big commands) shortened so rows stay small.
+pub fn shrink_input(input: &Value, keep_full: bool) -> Value {
+    let Some(o) = input.as_object() else {
+        return json!({});
+    };
+    if keep_full {
+        return input.clone();
+    }
+    let mut out = Map::new();
+    for (k, v) in o {
+        out.insert(k.clone(), match v {
+            Value::String(s) => Value::String(short(s, INPUT_STRING)),
+            other => other.clone(),
+        });
+    }
+    Value::Object(out)
+}
+
+fn tool_result_text(c: &Value) -> String {
+    match c {
+        Value::String(s) => s.clone(),
+        Value::Array(a) => a
+            .iter()
+            .map(|b| match b.get("type").and_then(Value::as_str) {
+                Some("text") => text_of(b.get("text")),
+                Some(t) if !t.is_empty() => format!("[{t}]"),
+                _ => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+/// JS `String(x ?? '')`.
+fn text_of(v: Option<&Value>) -> String {
+    match v {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// Claude Code stores command wrappers and reminders as user text; hide them in the chat.
+fn is_internal_text(s: &str) -> bool {
+    let t = s.trim_start();
+    ["<command-", "<local-command", "<system-reminder>", "Caveat: The messages below"]
+        .iter()
+        .any(|p| t.starts_with(p))
+}
+
+/// The user's bubble: what was typed, and the attached files apart from it.
+pub fn user_row(id: &str, message: &str) -> Value {
+    let (text, files) = super::attach::split(message);
+    let mut row = json!({ "kind": "user", "id": id, "text": text });
+    if !files.is_empty() {
+        row["files"] = json!(files);
+    }
+    row
+}
+
+static DENIED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)permission|denied|rejected|ปฏิเสธ").unwrap());
+
+#[derive(Default)]
+pub struct ChatBuilder {
+    pub items: Vec<Value>,
+    index: HashMap<String, usize>,
+    text_count: HashMap<String, usize>,
+    /// Live streaming: API message id → (content block index → row id), in start order.
+    streamed: HashMap<String, Vec<(u64, String)>>,
+    streamed_used: HashMap<String, usize>,
+}
+
+impl ChatBuilder {
+    /// Insert or replace a row by id; returns the stored row.
+    pub fn upsert(&mut self, item: Value) -> Value {
+        let id = item["id"].as_str().unwrap_or_default().to_string();
+        match self.index.get(&id) {
+            Some(&i) => self.items[i] = item.clone(),
+            None => {
+                self.index.insert(id, self.items.len());
+                self.items.push(item.clone());
+            }
+        }
+        item
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Value> {
+        self.index.get(id).map(|&i| &self.items[i])
+    }
+
+    fn text_id(&mut self, mid: &str) -> String {
+        let n = self.text_count.entry(mid.to_string()).or_insert(0);
+        let id = format!("{mid}:text:{n}");
+        *n += 1;
+        id
+    }
+
+    /// A text block started streaming (live runs, includePartialMessages).
+    pub fn stream_start(&mut self, mid: &str, index: u64) -> Value {
+        let id = self.text_id(mid);
+        let m = self.streamed.entry(mid.to_string()).or_default();
+        // A repeated index (should not happen) replaces the old mapping, like a JS Map.
+        m.retain(|(i, _)| *i != index);
+        m.push((index, id.clone()));
+        self.upsert(json!({ "kind": "assistant", "id": id, "text": "", "streaming": true }))
+    }
+
+    pub fn stream_delta(&mut self, mid: &str, index: u64, text: &str) -> Option<Value> {
+        let id = self.streamed.get(mid)?.iter().find(|(i, _)| *i == index)?.1.clone();
+        let prev = self.get(&id)?;
+        if prev["kind"] != "assistant" {
+            return None;
+        }
+        let mut row = prev.clone();
+        let t = format!("{}{text}", row["text"].as_str().unwrap_or(""));
+        row["text"] = json!(t);
+        row["streaming"] = json!(true);
+        Some(self.upsert(row))
+    }
+
+    /// Row id for the next final text block: reuse the streamed row if there was one.
+    fn final_text_id(&mut self, mid: &str) -> String {
+        let ids: Vec<String> = self.streamed.get(mid).map(|v| v.iter().map(|(_, id)| id.clone()).collect()).unwrap_or_default();
+        let used = self.streamed_used.get(mid).copied().unwrap_or(0);
+        if used < ids.len() {
+            self.streamed_used.insert(mid.to_string(), used + 1);
+            return ids[used].clone();
+        }
+        self.text_id(mid)
+    }
+
+    /// An assistant API message (one or more content blocks). Returns changed rows.
+    pub fn assistant(&mut self, message: &Value, fallback_id: &str) -> Vec<Value> {
+        let mid = message.get("id").and_then(Value::as_str).unwrap_or(fallback_id).to_string();
+        let mut out = vec![];
+        let blocks = message.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
+        for b in &blocks {
+            match b.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    let text = text_of(b.get("text"));
+                    if text.trim().is_empty() {
+                        continue;
+                    }
+                    let id = self.final_text_id(&mid);
+                    out.push(self.upsert(json!({ "kind": "assistant", "id": id, "text": text })));
+                }
+                Some("tool_use") => {
+                    let id = text_of(b.get("id"));
+                    let name = match b.get("name") {
+                        None | Some(Value::Null) => "tool".to_string(),
+                        v => text_of(v),
+                    };
+                    let prev = self.get(&id).filter(|p| p["kind"] == "tool").cloned();
+                    let input = shrink_input(b.get("input").unwrap_or(&Value::Null), name == "TodoWrite");
+                    let mut row = json!({
+                        "kind": "tool",
+                        "id": id,
+                        "name": name,
+                        "input": input,
+                        "status": prev.as_ref().map(|p| p["status"].clone()).unwrap_or(json!("running")),
+                    });
+                    if let Some(r) = prev.as_ref().and_then(|p| p.get("result")).and_then(Value::as_str).filter(|r| !r.is_empty()) {
+                        row["result"] = json!(r);
+                    }
+                    out.push(self.upsert(row));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// A user API message: typed prompt or tool results. Returns changed rows.
+    pub fn user(&mut self, message: &Value, uuid: &str, is_meta: bool) -> Vec<Value> {
+        let c = message.get("content").unwrap_or(&Value::Null);
+        if let Value::String(s) = c {
+            if is_meta || is_internal_text(s) {
+                return vec![];
+            }
+            return vec![self.upsert(user_row(uuid, s))];
+        }
+        let mut out = vec![];
+        let mut texts: Vec<String> = vec![];
+        for b in c.as_array().map(Vec::as_slice).unwrap_or_default() {
+            match b.get("type").and_then(Value::as_str) {
+                Some("tool_result") => {
+                    let id = text_of(b.get("tool_use_id"));
+                    let prev = self.get(&id).filter(|p| p["kind"] == "tool").cloned();
+                    let text = tool_result_text(b.get("content").unwrap_or(&Value::Null));
+                    let is_error = b.get("is_error") == Some(&Value::Bool(true));
+                    let status = if is_error {
+                        if DENIED.is_match(&text) { "denied" } else { "error" }
+                    } else {
+                        "ok"
+                    };
+                    out.push(self.upsert(json!({
+                        "kind": "tool",
+                        "id": id,
+                        "name": prev.as_ref().map(|p| p["name"].clone()).unwrap_or(json!("tool")),
+                        "input": prev.as_ref().map(|p| p["input"].clone()).unwrap_or(json!({})),
+                        "status": status,
+                        "result": short(&text, TOOL_TEXT),
+                    })));
+                }
+                Some("text") => {
+                    if let Some(t) = b.get("text").and_then(Value::as_str) {
+                        texts.push(t.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let text = texts.join("\n").trim().to_string();
+        if !text.is_empty() && !is_meta && !is_internal_text(&text) {
+            out.push(self.upsert(user_row(uuid, &text)));
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Usage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cost: Option<f64>,
+}
+
+impl Usage {
+    pub fn add(&mut self, raw: Option<&Value>) {
+        let Some(r) = raw.and_then(Value::as_object) else {
+            return;
+        };
+        let n = |k: &str| r.get(k).and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0) as u64;
+        self.input += n("input_tokens") + n("cache_creation_input_tokens");
+        self.output += n("output_tokens");
+        self.cache_read += n("cache_read_input_tokens");
+    }
+
+    pub fn json(&self) -> Value {
+        json!({
+            "inputTokens": self.input,
+            "outputTokens": self.output,
+            "cacheReadTokens": self.cache_read,
+            "costUsd": self.cost,
+        })
+    }
+}
+
+/// Transcript entries from getSessionMessages() → rows + token totals.
+pub fn history_to_chat(entries: &[Value]) -> (Vec<Value>, Usage) {
+    let mut b = ChatBuilder::default();
+    let mut usage = Usage::default();
+    let mut seen = std::collections::HashSet::new();
+    for e in entries {
+        let m = e.get("message").filter(|m| m.is_object()).cloned().unwrap_or(json!({}));
+        let uuid = text_of(e.get("uuid"));
+        match e.get("type").and_then(Value::as_str) {
+            Some("assistant") => {
+                b.assistant(&m, &uuid);
+                // One API message can be split over several entries that repeat its usage.
+                if let Some(id) = m.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    if seen.insert(id.to_string()) {
+                        usage.add(m.get("usage"));
+                    }
+                }
+            }
+            Some("user") => {
+                b.user(&m, &uuid, e.get("isMeta") == Some(&Value::Bool(true)));
+            }
+            _ => {}
+        }
+    }
+    (b.items, usage)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_merges_split_messages_and_hides_internal_text() {
+        let e = |t: &str, m: Value, u: &str| json!({ "type": t, "uuid": u, "message": m });
+        let (items, usage) = history_to_chat(&[
+            e("user", json!({ "role": "user", "content": "สวัสดี" }), "u1"),
+            e("user", json!({ "role": "user", "content": "<command-name>/clear</command-name>" }), "u2"),
+            e("assistant", json!({ "id": "m1", "content": [{ "type": "thinking", "thinking": "" }], "usage": { "input_tokens": 10, "output_tokens": 5 } }), "a1"),
+            e("assistant", json!({ "id": "m1", "content": [{ "type": "text", "text": "ดูไฟล์ก่อน" }], "usage": { "input_tokens": 10, "output_tokens": 5 } }), "a2"),
+            e("assistant", json!({ "id": "m1", "content": [{ "type": "tool_use", "id": "t1", "name": "Read", "input": { "file_path": "a.ts" } }] }), "a3"),
+            e("user", json!({ "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "t1", "content": "line1" }] }), "u3"),
+            e("assistant", json!({ "id": "m2", "content": [{ "type": "text", "text": "เสร็จ" }], "usage": { "input_tokens": 3, "output_tokens": 2, "cache_read_input_tokens": 7 } }), "a4"),
+        ]);
+        let ids: Vec<(String, String)> = items.iter().map(|i| (i["kind"].as_str().unwrap().into(), i["id"].as_str().unwrap().into())).collect();
+        assert_eq!(ids, vec![
+            ("user".into(), "u1".into()),
+            ("assistant".into(), "m1:text:0".into()),
+            ("tool".into(), "t1".into()),
+            ("assistant".into(), "m2:text:0".into()),
+        ]);
+        assert_eq!(items[2]["status"], "ok");
+        assert_eq!(items[2]["result"], "line1");
+        assert_eq!(items[2]["name"], "Read");
+        assert_eq!(usage.json(), json!({ "inputTokens": 13, "outputTokens": 7, "cacheReadTokens": 7, "costUsd": null }));
+    }
+
+    #[test]
+    fn streaming_reuses_the_row_and_tool_errors_classify() {
+        let mut b = ChatBuilder::default();
+        b.stream_start("m", 0);
+        b.stream_delta("m", 0, "รับ");
+        let r = b.stream_delta("m", 0, "ทราบ").unwrap();
+        assert_eq!(r["text"], "รับทราบ");
+        assert!(b.stream_delta("x", 0, "?").is_none());
+        let rows = b.assistant(&json!({ "id": "m", "content": [{ "type": "text", "text": "รับทราบ" }] }), "f");
+        assert_eq!(rows[0], json!({ "kind": "assistant", "id": "m:text:0", "text": "รับทราบ" }));
+        assert_eq!(b.items.len(), 1);
+        b.assistant(&json!({ "id": "m2", "content": [{ "type": "tool_use", "id": "t", "name": "Bash", "input": { "command": "x".repeat(2100) } }] }), "f");
+        assert!(b.get("t").unwrap()["input"]["command"].as_str().unwrap().ends_with("… (2100 chars)"));
+        let r = b.user(&json!({ "content": [{ "type": "tool_result", "tool_use_id": "t", "content": [{ "type": "text", "text": "Permission denied: no" }], "is_error": true }] }), "u", true);
+        assert_eq!(r[0]["status"], "denied");
+        assert_eq!(r[0]["name"], "Bash");
+        let r = b.user(&json!({ "content": [{ "type": "tool_result", "tool_use_id": "t", "content": "boom", "is_error": true }] }), "u", true);
+        assert_eq!(r[0]["status"], "error");
+        // Plan rows keep the full TodoWrite input.
+        b.assistant(&json!({ "id": "m3", "content": [{ "type": "tool_use", "id": "p", "name": "TodoWrite", "input": { "todos": [{ "content": "y".repeat(2100) }] } }] }), "f");
+        assert_eq!(b.get("p").unwrap()["input"]["todos"][0]["content"].as_str().unwrap().len(), 2100);
+    }
+}

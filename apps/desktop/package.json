@@ -1,0 +1,16 @@
+{
+  "name": "@devhub/desktop",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "sidecar": "node scripts/sidecar.mjs",
+    "app": "node scripts/sidecar.mjs && tauri build --debug --no-bundle",
+    "bundle": "node scripts/sidecar.mjs && tauri build",
+    "icons": "tauri icon src-tauri/icons/app-icon.png",
+    "test:rust": "cd src-tauri && cargo test --lib"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0"
+  }
+}

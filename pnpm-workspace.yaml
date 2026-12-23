@@ -1,0 +1,11 @@
+packages:
+  - apps/*
+  - packages/*
+
+# Security patches for transitive dependencies (pnpm audit).
+overrides:
+  '@stablelib/ed25519': '>=2.1.0'
+
+# esbuild's install script only re-checks its platform binary; it works without it.
+allowBuilds:
+  esbuild: false

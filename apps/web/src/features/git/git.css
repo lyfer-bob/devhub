@@ -1,0 +1,429 @@
+/* Git Viewer, from demo.html (.git, .branch, .commit, .ref, .diff, .filelist) plus list/diff additions. */
+.split {
+  display: grid;
+  height: calc(100vh - 52px - 44px);
+  gap: 14px;
+}
+.git-layout {
+  /* Columns come from Panes.tsx; the splitters are the gaps. */
+  gap: 0;
+}
+.splitter {
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+  outline: none;
+}
+.splitter::after {
+  content: '';
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 6px;
+  width: 2px;
+  border-radius: 2px;
+  background: transparent;
+  transition: background 0.12s;
+}
+.splitter:hover::after,
+.splitter:focus-visible::after,
+body.resizing .splitter::after {
+  background: var(--accent);
+}
+body.resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+.git-col {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.git-col > .scroll {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+}
+
+.branch {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  border: 0;
+  background: none;
+  width: 100%;
+  text-align: left;
+  min-width: 0;
+}
+.branch:hover {
+  background: var(--panel2);
+}
+/* The branch you are on in the list: stays marked when focus moves elsewhere. */
+.branch.on {
+  background: var(--accent-soft);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.branch .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.branch .ab {
+  margin-left: auto;
+  font-size: var(--fs-xs);
+  color: var(--muted);
+  white-space: nowrap;
+  flex: none;
+}
+.sdot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.commit {
+  display: flex;
+  align-items: center;
+  height: 40px;
+  padding-right: 12px;
+  cursor: pointer;
+  border-bottom: 1px solid transparent;
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+.commit:hover {
+  background: var(--panel2);
+}
+.commit.on {
+  background: var(--accent-soft);
+}
+.commit .gcell {
+  /* A repo with many lanes never takes the message's room: far lanes are clipped
+     (min ≈ 3 lanes). */
+  flex: 0 1 auto;
+  min-width: 62px;
+  max-width: 40%;
+}
+.commit.no-text .gcell {
+  max-width: none;
+}
+.commit .msg {
+  /* Gets what the rest leaves, but always a readable part of the row. */
+  flex: 1 1 0;
+  min-width: 30%;
+  overflow: hidden;
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.commit.no-text .msg {
+  min-width: 0;
+}
+.commit .text,
+.commit .who,
+.commit .when {
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.commit .text {
+  min-width: 0;
+}
+.commit .who {
+  /* Gives way first in a narrow column. */
+  flex: 0 1000 auto;
+  min-width: 0;
+  max-width: 160px;
+  margin-left: 12px;
+  font-size: var(--fs-sm);
+}
+.commit .when {
+  flex: none;
+  margin-left: 12px;
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
+.commit.on .text,
+.commit:hover .text {
+  color: var(--muted);
+}
+.commit.flat {
+  padding-left: 14px;
+}
+.ref {
+  font-size: var(--fs-xs);
+  padding: 0 6px;
+  border-radius: 4px;
+  font-weight: 600;
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  flex: none;
+}
+
+.filelist button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 14px;
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+.filelist button:hover {
+  background: var(--panel2);
+}
+.filelist .p {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: left;
+}
+.filelist .plus {
+  color: var(--green);
+}
+.filelist .minus {
+  color: var(--red);
+}
+
+.fdiff {
+  border-top: 1px solid var(--border);
+}
+.fdiff-h {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  min-width: 0;
+}
+.fdiff-h .p {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fdiff-note {
+  padding: 14px;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+
+.git-search {
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+}
+.git-search select {
+  width: auto;
+}
+
+.blame-row {
+  display: grid;
+  grid-template-columns: 230px 44px 1fr;
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  line-height: 20px;
+  height: 20px;
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+.blame-row .who {
+  color: var(--muted);
+  padding: 0 8px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border-right: 1px solid var(--border);
+  cursor: pointer;
+}
+.blame-row .who:hover {
+  color: var(--text);
+}
+.blame-row.first {
+  border-top: 1px solid var(--border);
+}
+.blame-row .n {
+  color: var(--faint);
+  text-align: right;
+  padding-right: 8px;
+  user-select: none;
+}
+.blame-row .c {
+  white-space: pre;
+  overflow: hidden;
+}
+
+/* CodeMirror diff */
+.cm-host .cm-editor {
+  font-size: var(--fs-sm);
+  background: var(--panel);
+  color: var(--text);
+}
+.cm-host .cm-scroller {
+  font-family: var(--font-mono);
+  line-height: 1.7;
+}
+.cm-host .cm-gutters {
+  background: var(--panel);
+  color: var(--faint);
+  border-right: 1px solid var(--border);
+}
+.cm-host .cm-editor.cm-focused {
+  outline: none;
+}
+.cm-host .cm-mergeView {
+  max-height: none;
+}
+.cm-host .cm-merge-a .cm-changedLine,
+.cm-host .cm-deletedChunk {
+  background: var(--red-soft);
+}
+.cm-host .cm-merge-b .cm-changedLine,
+.cm-host .cm-inlineChangedLine,
+.cm-host .cm-changedLine {
+  background: var(--green-soft);
+}
+.cm-host .cm-merge-a .cm-changedText,
+.cm-host .cm-deletedChunk .cm-deletedText {
+  background: color-mix(in srgb, var(--red) 30%, transparent);
+}
+.cm-host .cm-merge-b .cm-changedText,
+.cm-host .cm-changedText {
+  background: color-mix(in srgb, var(--green) 30%, transparent);
+}
+.cm-host .cm-collapsedLines {
+  background: var(--panel2);
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.cm-host .cm-changeGutter {
+  width: 3px;
+}
+.cm-host .cm-merge-a .cm-changedLineGutter,
+.cm-host .cm-deletedLineGutter {
+  background: var(--red);
+}
+.cm-host .cm-merge-b .cm-changedLineGutter,
+.cm-host .cm-changedLineGutter {
+  background: var(--green);
+}
+.cm-host .cm-mergeViewEditors {
+  display: flex;
+}
+.cm-host .cm-mergeViewEditor {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.cm-host .cm-mergeViewEditor + .cm-mergeViewEditor {
+  border-left: 1px solid var(--border);
+}
+
+/* GitHub PR / CI badge (branch list, task drawer) */
+.pr-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border2);
+  background: var(--panel2);
+  color: var(--muted);
+  font: var(--fs-xs) / 18px var(--mono, ui-monospace, monospace);
+  cursor: pointer;
+}
+.pr-badge:hover,
+.pr-badge:focus-visible {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.pr-badge.open {
+  color: var(--text);
+}
+.pr-badge.draft {
+  border-style: dashed;
+}
+.pr-badge .ci.ok {
+  color: var(--green);
+}
+.pr-badge .ci.bad {
+  color: var(--red);
+}
+.pr-badge .ci.wait {
+  color: var(--yellow);
+}
+.filelist button.on {
+  background: var(--panel3);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.cols-menu {
+  position: relative;
+  margin-left: auto;
+}
+.cols-pop {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  min-width: 180px;
+  padding: 6px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.25);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-weight: 400;
+}
+.cols-pop label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: var(--fs-base);
+}
+.cols-pop label:hover {
+  background: var(--panel2);
+}
+.cols-pop .row {
+  gap: 4px;
+  border-top: 1px solid var(--border);
+  margin-top: 4px;
+  padding-top: 6px;
+}
+.git-col > .card-h .sub {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.git-col > .card-h .cols-menu {
+  flex: none;
+}

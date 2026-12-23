@@ -1,0 +1,67 @@
+/* Design tokens from demo.html. Dark is the default; light via [data-theme="light"].
+   Text colours meet WCAG AA (4.5:1) on every surface: checked by contrast.test.ts. */
+:root,
+[data-theme='dark'] {
+  --bg: #0b0c10;
+  --panel: #111319;
+  --panel2: #171a22;
+  --panel3: #1d212b;
+  --border: #252a35;
+  --border2: #313746;
+  --text: #e8eaf0;
+  --muted: #9ba1b3;
+  --faint: #858997;
+  --accent: #6a5af2;
+  --accent-soft: rgba(106, 90, 242, 0.16);
+  --accent-text: #a99fff;
+  --green: #3fb984;
+  --green-soft: rgba(63, 185, 132, 0.14);
+  --yellow: #e5b454;
+  --yellow-soft: rgba(229, 180, 84, 0.14);
+  --red: #ef6b6b;
+  --red-soft: rgba(239, 107, 107, 0.14);
+  --blue: #4ea1ff;
+  --blue-soft: rgba(78, 161, 255, 0.14);
+  --pink: #e879b9;
+  --code-type: #f08cc5;
+  --shadow: 0 10px 40px rgba(0, 0, 0, 0.45);
+  --radius: 10px;
+  /* One family everywhere: the system's own fonts, which bring matching Thai glyphs. */
+  --font-ui: system-ui, -apple-system, 'Segoe UI', 'Leelawadee UI', sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, 'Cascadia Mono', Consolas, monospace;
+  /* The only text sizes in the app (checked by type-scale.test.ts). */
+  --fs-xs: 11px; /* badges, counters */
+  --fs-sm: 12px; /* details under a title, code */
+  --fs-base: 13px; /* everything by default */
+  --fs-md: 14px; /* reading text, card and dialog titles */
+  --fs-lg: 16px; /* page title, headings */
+  --fs-xl: 20px;
+  --fs-2xl: 26px; /* big numbers */
+  color-scheme: dark;
+}
+
+[data-theme='light'] {
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --panel2: #f2f3f6;
+  --panel3: #e9ebf0;
+  --border: #e3e6ec;
+  --border2: #d5d9e1;
+  --text: #14161c;
+  --muted: #555b6a;
+  --faint: #656972;
+  --accent: #5f51e6;
+  --accent-soft: rgba(99, 84, 240, 0.1);
+  --accent-text: #5143e0;
+  --green: #17764e;
+  --green-soft: rgba(31, 157, 104, 0.1);
+  --yellow: #88600d;
+  --yellow-soft: rgba(196, 138, 18, 0.12);
+  --red: #ba3c3c;
+  --red-soft: rgba(214, 69, 69, 0.1);
+  --blue: #2368b7;
+  --blue-soft: rgba(43, 127, 224, 0.1);
+  --code-type: #a8327a;
+  --shadow: 0 10px 40px rgba(20, 22, 28, 0.12);
+  color-scheme: light;
+}

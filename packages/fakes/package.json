@@ -1,0 +1,17 @@
+{
+  "name": "@devhub/fakes",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "DEV/TEST ONLY: fake Notion, Google, GitHub and Telegram over HTTP for Rust tests and E2E. Never shipped.",
+  "scripts": {
+    "start": "tsx src/server.ts",
+    "lint": "eslint src",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "tsx": "^4.23.15",
+    "yaml": "^2.9.1"
+  }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "devhub-testserver"
+version = "1.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "DEV/TEST ONLY: the DevHub core over HTTP on 127.0.0.1 for Playwright. Never bundled in the app."
+
+[dependencies]
+devhub-core = { path = "../devhub-core" }
+axum = { version = "0.8", features = ["ws", "multipart"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+serde_json = "1"
+base64 = "0.22"
+subtle = "2"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }

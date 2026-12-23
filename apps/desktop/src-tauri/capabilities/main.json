@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Least privilege (security rule 7). The bundled UI may call exactly one command, `api` (the core's request router), and listen to the core's events. No file system, shell, HTTP or other plugin access from the page; tray, notifications, links and downloads run in Rust.",
+  "windows": ["main"],
+  "permissions": ["allow-api", "core:event:allow-listen", "core:event:allow-unlisten"]
+}

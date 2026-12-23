@@ -1,0 +1,5 @@
+# Whole Cargo workspace (Tauri 2.13 needs Rust >= 1.92). The machine default toolchain is untouched.
+[toolchain]
+channel = "1.92.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

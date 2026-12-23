@@ -1,0 +1,284 @@
+/* Rendered markdown (markdown.tsx): Notion page bodies and Claude's answers. */
+.md h2,
+.md h3,
+.md h4 {
+  margin: 1.2em 0 0.3em;
+  line-height: 1.3;
+  font-weight: 700;
+}
+.md h2 {
+  font-size: var(--fs-xl);
+}
+.md h3 {
+  font-size: var(--fs-xl);
+}
+.md h4 {
+  font-size: var(--fs-lg);
+}
+.md > :first-child {
+  margin-top: 0;
+}
+.md p {
+  margin: 2px 0;
+}
+.md-li {
+  position: relative;
+  margin: 3px 0;
+}
+.md-mark {
+  position: absolute;
+  margin-left: -20px;
+  width: 18px;
+  text-align: center;
+  color: var(--text);
+}
+.md-done {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.md code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  color: #eb5757;
+  background: var(--panel2);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+.md-code {
+  background: var(--panel2);
+  border-radius: 6px;
+  padding: 12px 14px;
+  overflow: auto;
+  margin: 6px 0;
+}
+.md-code code {
+  color: var(--text);
+  background: none;
+  padding: 0;
+  white-space: pre;
+}
+.md blockquote {
+  border-left: 3px solid var(--text);
+  margin: 6px 0;
+  padding: 0 12px;
+}
+.md hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 12px 0;
+}
+.md-gap {
+  height: 6px;
+}
+.md a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--border2);
+}
+.md-img {
+  margin: 8px 0;
+}
+.md-img button {
+  display: block;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel2);
+  cursor: zoom-in;
+  max-width: 100%;
+  overflow: hidden;
+}
+.md-img img {
+  display: block;
+  max-width: 100%;
+  max-height: 480px;
+  object-fit: contain;
+}
+.md-img-wait {
+  display: grid;
+  place-items: center;
+  height: 160px;
+  border: 1px dashed var(--border);
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.md-img figcaption {
+  margin-top: 4px;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.img-overlay {
+  z-index: 59;
+}
+.img-full {
+  position: fixed;
+  inset: 24px;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  outline: none;
+}
+.img-full img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: 6px;
+  background: #fff;
+  cursor: zoom-out;
+}
+.md-table {
+  overflow-x: auto;
+  margin: 8px 0;
+}
+.md-table table {
+  border-collapse: collapse;
+}
+.md-table th,
+.md-table td {
+  border: 1px solid var(--border);
+  padding: 5px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+.md-table th {
+  background: var(--panel2);
+}
+.md .md-file {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--border2);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.md a:hover,
+.md .md-file:hover {
+  text-decoration-color: currentColor;
+}
+
+/* Claude's answers: system fonts, grey code chips, ruled tables. Dark and light from tokens. */
+.md-chat {
+  font-size: var(--fs-md);
+  line-height: 1.6;
+}
+.md-chat p,
+.md-chat .md-li {
+  margin: 4px 0;
+}
+.md-chat .md-gap {
+  height: 8px;
+}
+.md-chat h2,
+.md-chat h3,
+.md-chat h4 {
+  margin: 0.9em 0 0.35em;
+  font-weight: 600;
+}
+.md-chat h2 {
+  font-size: var(--fs-lg);
+}
+.md-chat h3 {
+  font-size: var(--fs-md);
+}
+.md-chat h4 {
+  font-size: var(--fs-md);
+}
+.md-chat > :first-child {
+  margin-top: 0;
+}
+.md-chat strong {
+  font-weight: 600;
+}
+.md-chat .md-mark {
+  margin-left: -24px;
+  width: 20px;
+  text-align: left;
+}
+.md-chat code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  color: var(--text);
+  background: var(--panel3);
+  border-radius: 5px;
+  padding: 2px 5px;
+}
+.md-chat a,
+.md-chat .md-file {
+  color: var(--accent-text);
+}
+.md-chat .md-file code,
+.md-chat a code {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-decoration-color: var(--border2);
+  text-underline-offset: 3px;
+}
+.md-chat .md-file:hover code,
+.md-chat a:hover code {
+  text-decoration-color: currentColor;
+}
+.md-chat .md-table {
+  margin: 12px 0;
+}
+.md-chat .md-table table {
+  min-width: 100%;
+}
+.md-chat .md-table th,
+.md-chat .md-table td {
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: none;
+  padding: 9px 24px 9px 0;
+}
+.md-chat .md-table th {
+  border-bottom-color: var(--border2);
+  font-weight: 600;
+}
+.md-chat .md-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+.md-chat blockquote {
+  border-left-color: var(--border2);
+  color: var(--muted);
+}
+.md-block {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel2);
+  margin: 10px 0;
+  overflow: hidden;
+}
+.md-block-h {
+  display: flex;
+  justify-content: space-between;
+  padding: 6px 14px 0;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.md-block-h button {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.md-block-h button:hover {
+  color: var(--text);
+}
+.md-chat .md-code {
+  background: none;
+  margin: 0;
+  padding: 6px 14px 12px;
+}
+.md-chat .md-code code {
+  background: none;
+  border-radius: 0;
+  padding: 0;
+  font-size: var(--fs-sm);
+  line-height: 1.55;
+}

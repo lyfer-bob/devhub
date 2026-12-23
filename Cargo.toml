@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = ["crates/devhub-core", "crates/devhub-testserver", "apps/desktop/src-tauri"]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.92"
+publish = false
+license = "MIT"
+
+# Full debug info filled target/ with tens of GB. Line numbers are enough for backtraces, and
+# dependencies need none.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

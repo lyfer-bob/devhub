@@ -1,0 +1,32 @@
+name: macOS checks
+# Manual only (Actions tab > macOS checks > Run workflow). Hosted macOS runners are often not
+# available and GitHub then cancels the job, which would put a red mark on a commit that is fine.
+# A scheduled run would do the same to the latest commit.
+on:
+  workflow_dispatch:
+
+# Public repo: the job token can only read; no secrets are used anywhere.
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    # Covers what the Linux CI cannot: the macOS-only code paths and the timing budgets.
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @devhub/web exec playwright install chromium webkit
+      - run: cargo clippy -p devhub-core -p devhub-testserver --all-targets -- -D warnings
+      - run: cargo test -p devhub-core
+      # Budgets on the production build: page switch < 100 ms, Cmd+K < 50 ms; Git Viewer
+      # 50k commits first rows < 300 ms, 60 fps scroll, 200-file commit without long tasks.
+      - run: pnpm --filter @devhub/web build:perf
+      - run: PERF_SKIP_BUILD=1 pnpm perf

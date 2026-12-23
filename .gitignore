@@ -1,0 +1,32 @@
+node_modules/
+dist/
+build/
+.turbo/
+coverage/
+*.log
+.DS_Store
+.env
+.env.*
+!.env.example
+*.db
+*.db-journal
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+playwright-report/
+test-results/
+spikes/**/target/
+spikes/**/binaries/
+spikes/**/sea-prep.blob
+apps/desktop/src-tauri/target/
+/target/
+apps/desktop/src-tauri/binaries/
+apps/desktop/src-tauri/gen/
+dist-perf/
+
+# Your own list of private words for scripts/check-secrets.mjs (never committed)
+.private-terms
+# Public export made by scripts/export-public.mjs
+/public-export/
+# Private notes for Claude Code (never committed)
+/CLAUDE.local.md

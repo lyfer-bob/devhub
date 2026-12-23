@@ -1,0 +1,5 @@
+# Kept in this repo but left out of `pnpm export:public` (git archive honours export-ignore):
+# the private work log, internal reports and retired spikes.
+docs/PROGRESS.md export-ignore
+docs/reports/ export-ignore
+spikes/ export-ignore

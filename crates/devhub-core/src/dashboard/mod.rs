@@ -1,0 +1,2028 @@
+//! Dashboard: timesheet (8 h/day split by activity), points, overview and exports. Inputs come
+//! from the Notion cache, git, Claude sessions and Google Calendar; nothing is written to Notion.
+
+pub mod leave;
+pub mod rules;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex};
+use std::time::Duration;
+
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
+use indexmap::IndexMap;
+use regex::Regex;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tokio::time::Instant;
+
+use crate::http::Body;
+use crate::notion::types::{
+    passes_filter, prop_text, FilterCond, PropValue, PropertyMeta, Task, TaskFilter, TaskMapping,
+};
+use crate::notion::Notion;
+use crate::{Core, Response};
+use rules::*;
+
+const SCAN_EVERY: Duration = Duration::from_secs(5 * 60);
+const CONFIG_KEY: &str = "dashboard.config";
+const LEAVE_NAMES_KEY: &str = "timesheet.leaveNames";
+const CAL_LEAVE_KEY: &str = "timesheet.calendarLeave";
+const BD_KEYWORDS_KEY: &str = "timesheet.bdKeywords";
+const CAL_BD_KEY: &str = "timesheet.calendarBd";
+fn no_mapping() -> &'static str {
+    crate::i18n::t("Notion is not connected / no tasks database selected", "ยังไม่ได้เชื่อม Notion / เลือก database ของงาน")
+}
+
+#[derive(Debug)]
+pub struct DashError(pub u16, pub String);
+
+impl DashError {
+    fn bad(m: impl Into<String>) -> Self {
+        Self(400, m.into())
+    }
+}
+
+impl From<crate::notion::TasksError> for DashError {
+    fn from(e: crate::notion::TasksError) -> Self {
+        Self(e.0, e.1)
+    }
+}
+
+impl From<rusqlite::Error> for DashError {
+    fn from(e: rusqlite::Error) -> Self {
+        eprintln!("[dashboard] db: {e}");
+        Self(500, "internal".into())
+    }
+}
+
+impl From<crate::db::DbError> for DashError {
+    fn from(e: crate::db::DbError) -> Self {
+        eprintln!("[dashboard] db: {e}");
+        Self(500, "internal".into())
+    }
+}
+
+type R<T> = Result<T, DashError>;
+
+/// Per-core state: when commits / sessions were last scanned.
+#[derive(Default)]
+pub struct Dashboard {
+    last_scan: tokio::sync::Mutex<Option<Instant>>,
+    /// The parsed board and the `board_gen` counter it was built at (thousands of tasks take
+    /// ~200 ms to parse; most requests read the board several times).
+    board: Mutex<Option<(i64, std::sync::Arc<Board>)>>,
+    /// The app scans in the background (see `start_background`), so pages never wait for it.
+    background: std::sync::atomic::AtomicBool,
+    /// Tests: calendar state to use instead of the Google cache.
+    #[doc(hidden)]
+    pub test_calendar: Mutex<Option<Value>>,
+}
+
+/// "Now" in local time (DEVHUB_TODAY pins the date in tests and E2E, at noon).
+fn now_local() -> DateTime<Local> {
+    if let Ok(d) = std::env::var("DEVHUB_TODAY") {
+        if let Some(t) = NaiveDate::parse_from_str(&d, "%Y-%m-%d")
+            .ok()
+            .and_then(|d| d.and_hms_opt(12, 0, 0))
+        {
+            if let Some(l) = Local.from_local_datetime(&t).earliest() {
+                return l;
+            }
+        }
+    }
+    Local::now()
+}
+
+fn local_day(t: DateTime<Local>) -> String {
+    t.format("%Y-%m-%d").to_string()
+}
+
+fn ci(re: &str) -> Regex {
+    Regex::new(&format!("(?i){re}")).unwrap()
+}
+
+// --- board -------------------------------------------------------------------------------
+
+struct Board {
+    mapping: TaskMapping,
+    schema: Vec<PropertyMeta>,
+    tasks: Vec<Task>,
+    filter: Option<TaskFilter>,
+    related: HashMap<String, Task>,
+}
+
+async fn board(core: &Core) -> R<Option<std::sync::Arc<Board>>> {
+    let gen: i64 = core.db.conn().query_row("SELECT n FROM board_gen WHERE id = 1", [], |r| r.get(0)).unwrap_or(-1);
+    if gen >= 0 {
+        if let Some((g, b)) = core.dashboard.board.lock().unwrap().as_ref() {
+            if *g == gen {
+                return Ok(Some(b.clone()));
+            }
+        }
+    }
+    let Some(b) = parse_board(core).await? else {
+        return Ok(None);
+    };
+    let b = std::sync::Arc::new(b);
+    if gen >= 0 {
+        *core.dashboard.board.lock().unwrap() = Some((gen, b.clone()));
+    }
+    Ok(Some(b))
+}
+
+async fn parse_board(core: &Core) -> R<Option<Board>> {
+    Ok(core.notion.typed_board(core).await?.map(|b| Board {
+        mapping: b.mapping,
+        schema: b.schema,
+        tasks: b.tasks,
+        filter: b.filter,
+        related: b.related.into_iter().map(|t| (t.id.clone(), t)).collect(),
+    }))
+}
+
+fn option_of(t: &Task, prop: Option<&String>) -> Option<(String, String)> {
+    match prop.and_then(|p| t.props.get(p)) {
+        Some(PropValue::Status { option: Some(o) })
+        | Some(PropValue::Select { option: Some(o) }) => Some((o.id.clone(), o.name.clone())),
+        _ => None,
+    }
+}
+
+/// The Tasks view filter minus its status condition (so moving a task to Done is still seen).
+fn sprint_filter(b: &Board) -> Option<TaskFilter> {
+    let f = b.filter.as_ref().filter(|f| f.on)?;
+    let status = b.mapping.tasks.status.as_deref();
+    Some(TaskFilter {
+        on: true,
+        conds: f
+            .conds
+            .iter()
+            .filter(|c| !matches!(c, FilterCond::Option { prop_id, .. } if Some(prop_id.as_str()) == status))
+            .cloned()
+            .collect(),
+    })
+}
+
+fn leave_names(core: &Core) -> Vec<String> {
+    core.db
+        .setting(LEAVE_NAMES_KEY)
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
+/// Words that must sit next to "BD" in a Break Down meeting's title (none: "BD" alone).
+fn bd_keywords(core: &Core) -> Vec<String> {
+    core.db
+        .setting(BD_KEYWORDS_KEY)
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default()
+}
+
+/// The user's Notion user ids: people picked in the Tasks filter (e.g. Assignee = me), plus
+/// workspace users whose name matches a leave name ("Alex").
+fn my_notion_ids(core: &Core, b: &Board) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    for c in b.filter.iter().flat_map(|f| f.conds.iter()) {
+        if let FilterCond::Person { user_ids, .. } = c {
+            ids.extend(user_ids.iter().cloned());
+        }
+    }
+    let names: Vec<String> = leave_names(core).iter().map(|n| n.to_lowercase()).collect();
+    if !names.is_empty() {
+        for t in &b.tasks {
+            for v in t.props.values() {
+                if let PropValue::People { people } = v {
+                    for u in people {
+                        let lower = u.name.to_lowercase();
+                        let words: Vec<&str> = lower.split_whitespace().collect();
+                        if names.iter().any(|n| words.contains(&n.as_str())) {
+                            ids.insert(u.id.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ids
+}
+
+/// Tasks assigned to the user (None = unknown who the user is, or no assignee mapping).
+fn my_task_ids(core: &Core, b: &Board) -> Option<HashSet<String>> {
+    let prop = b.mapping.tasks.assignee.as_ref()?;
+    let me = my_notion_ids(core, b);
+    if me.is_empty() {
+        return None;
+    }
+    Some(
+        b.tasks
+            .iter()
+            .filter(|t| matches!(t.props.get(prop), Some(PropValue::People { people }) if people.iter().any(|u| me.contains(&u.id))))
+            .map(|t| t.id.clone())
+            .collect(),
+    )
+}
+
+fn log(core: &Core, date: &str, page: &str, kind: &str, r: &str) -> R<()> {
+    Ok(log_all(&core.db.conn(), kind, [(date, page, r)])?)
+}
+
+/// Logs `(date, page, ref)` rows that are not there yet, in one transaction. The rows are looked
+/// up first: an ignored insert still writes the AUTOINCREMENT counter to disk, and a scan sees
+/// thousands of commits that are already logged.
+fn log_all<'a>(
+    c: &rusqlite::Connection,
+    kind: &str,
+    rows: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+) -> rusqlite::Result<()> {
+    let tx = c.unchecked_transaction()?;
+    {
+        let mut has = tx.prepare(
+            "SELECT 1 FROM activity WHERE date = ?1 AND page_id = ?2 AND kind = ?3 AND ref = ?4",
+        )?;
+        let mut add = tx.prepare(
+            "INSERT OR IGNORE INTO activity (date, page_id, kind, ref) VALUES (?1, ?2, ?3, ?4)",
+        )?;
+        for (date, page, r) in rows {
+            if !has.exists((date, page, kind, r))? {
+                add.execute((date, page, kind, r))?;
+            }
+        }
+    }
+    tx.commit()
+}
+
+/// After each Notion sync: log status changes, and mark tasks that are in an "In progress"-group
+/// status today. Only the user's sprint tasks count as activity.
+pub async fn snapshot(core: &Core) -> R<()> {
+    let Some(b) = board(core).await? else {
+        return Ok(());
+    };
+    let Some(status) = b.mapping.tasks.status.clone() else {
+        return Ok(());
+    };
+    let meta = b.schema.iter().find(|p| p.id == status);
+    let in_progress = ci("in progress");
+    let active_re = ci("progress|doing|review");
+    let active: HashSet<String> = match meta.and_then(|m| {
+        m.groups
+            .as_ref()?
+            .iter()
+            .find(|g| in_progress.is_match(&g.name))
+    }) {
+        Some(g) => g.option_ids.iter().cloned().collect(),
+        None => meta
+            .and_then(|m| m.options.as_ref())
+            .into_iter()
+            .flatten()
+            .filter(|o| active_re.is_match(&o.name))
+            .map(|o| o.id.clone())
+            .collect(),
+    };
+    let today = crate::local_today();
+    let prev: HashMap<String, Option<String>> = {
+        let c = core.db.conn();
+        let mut st = c.prepare("SELECT page_id, option_id FROM task_status")?;
+        let rows = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        rows
+    };
+    let sprint = sprint_filter(&b);
+    let mine = my_task_ids(core, &b);
+    for t in &b.tasks {
+        let counts = match &sprint {
+            Some(f) => passes_filter(t, Some(f), &b.related),
+            None => mine.as_ref().is_none_or(|m| m.contains(&t.id)),
+        };
+        let opt = option_of(t, Some(&status)).map(|o| o.0);
+        if prev.get(&t.id) != Some(&opt) {
+            if counts && prev.contains_key(&t.id) {
+                if let Some(o) = &opt {
+                    log(core, &today, &t.id, "status", o)?;
+                }
+            }
+            core.db.conn().execute(
+                "INSERT INTO task_status (page_id, option_id, since) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(page_id) DO UPDATE SET option_id = excluded.option_id, since = excluded.since",
+                (&t.id, &opt, &today),
+            )?;
+        }
+        if counts && opt.as_ref().is_some_and(|o| active.contains(o)) {
+            log(core, &today, &t.id, "active", "in-progress")?;
+        }
+    }
+    Ok(())
+}
+
+// --- commits and Claude sessions ---------------------------------------------------------
+
+static TASK_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([A-Z][A-Z0-9]*-\d+)").unwrap());
+
+fn ms_day(ms: f64) -> Option<String> {
+    Local
+        .timestamp_millis_opt(ms as i64)
+        .single()
+        .map(local_day)
+}
+
+/// Prompt days of a session's transcript, re-read only when the file changes.
+fn prompt_days_of(core: &Core, project_path: &str, sid: &str) -> Option<HashSet<String>> {
+    use crate::claude::files;
+    let config = files::config_dir()?;
+    let file = files::session_files(&config, project_path, sid).into_iter().next()?;
+    read_prompt_days(&core.db.conn(), &file)
+}
+
+/// Prompt days of one transcript, reading only the bytes added since the last call.
+fn read_prompt_days(db: &rusqlite::Connection, file: &std::path::Path) -> Option<HashSet<String>> {
+    use crate::claude::files;
+    use rusqlite::OptionalExtension;
+    use std::io::{Read, Seek, SeekFrom};
+    let key = file.to_string_lossy().to_string();
+    let len = std::fs::metadata(file).ok()?.len();
+    let seen: Option<(i64, String)> = db
+        .query_row("SELECT read_to, days FROM claude_prompt_days WHERE file = ?1", [&key], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()
+        .ok()?;
+    // Transcripts only grow; a shorter file was replaced, so read it again from the start.
+    let (from, mut days): (u64, HashSet<String>) = match seen {
+        Some((to, d)) if (to as u64) <= len => {
+            (to as u64, serde_json::from_str::<HashSet<String>>(&d).unwrap_or_default())
+        }
+        _ => (0, HashSet::new()),
+    };
+    if from == len {
+        return Some(days);
+    }
+    let mut f = std::fs::File::open(file).ok()?;
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let mut bytes = Vec::with_capacity((len - from) as usize);
+    f.take(len - from).read_to_end(&mut bytes).ok()?;
+    // Only whole lines: a line still being written is read next time.
+    let whole = bytes.iter().rposition(|b| *b == b'\n').map(|i| i + 1).unwrap_or(0);
+    days.extend(files::prompt_days(&String::from_utf8_lossy(&bytes[..whole])));
+    let list: Vec<&String> = { let mut v: Vec<&String> = days.iter().collect(); v.sort(); v };
+    let _ = db.execute(
+        "INSERT INTO claude_prompt_days (file, read_to, days) VALUES (?1, ?2, ?3)
+         ON CONFLICT(file) DO UPDATE SET read_to = excluded.read_to, days = excluded.days",
+        (&key, (from + whole as u64) as i64, serde_json::to_string(&list).unwrap_or_default()),
+    );
+    Some(days)
+}
+
+/// App only: scan commits and Claude sessions shortly after start and every 5 minutes, then
+/// tell the UI to refetch. Pages then answer from what is already in SQLite instead of waiting
+/// for git and the transcripts (seconds on a first open).
+pub fn start_background(core: &std::sync::Arc<Core>) {
+    core.dashboard.background.store(true, std::sync::atomic::Ordering::Relaxed);
+    let c = core.clone();
+    tokio::spawn(async move {
+        // Parse the cached board now, so the first page opened doesn't pay for it.
+        let _ = board(&c).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        loop {
+            if scan(&c, true).await.is_ok() {
+                c.events.emit(json!({ "type": "dashboard.changed" }));
+            }
+            tokio::time::sleep(SCAN_EVERY).await;
+        }
+    });
+}
+
+/// Commits on task branches and Claude sessions of tasks (cached for 5 minutes).
+pub async fn scan(core: &Core, force: bool) -> R<()> {
+    let mut last = core.dashboard.last_scan.lock().await;
+    if !force && last.is_some_and(|t| t.elapsed() < SCAN_EVERY) {
+        return Ok(());
+    }
+    let res = do_scan(core).await;
+    *last = Some(Instant::now());
+    res
+}
+
+async fn do_scan(core: &Core) -> R<()> {
+    let Some(b) = board(core).await? else {
+        return Ok(());
+    };
+    let mut id_of: HashMap<String, String> = HashMap::new(); // "DEV-142" → page id
+    if let Some(p) = &b.mapping.tasks.task_id {
+        for t in &b.tasks {
+            let id = prop_text(t.props.get(p));
+            if !id.is_empty() {
+                id_of.insert(id.to_uppercase(), t.id.clone());
+            }
+        }
+    }
+    let links: Vec<(String, Option<String>, Option<String>)> = {
+        let c = core.db.conn();
+        let mut st = c.prepare("SELECT page_id, branch, session_id FROM task_links")?;
+        let rows = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        rows
+    };
+    let by_branch: HashMap<&str, &str> = links
+        .iter()
+        .filter_map(|l| Some((l.1.as_deref()?, l.0.as_str())))
+        .collect();
+    let branch_task = |branch: Option<&str>| -> Option<String> {
+        let branch = branch.filter(|b| !b.is_empty())?;
+        if let Some(p) = by_branch.get(branch) {
+            return Some(p.to_string());
+        }
+        let up = branch.to_uppercase();
+        TASK_KEY
+            .captures_iter(&up)
+            .find_map(|m| id_of.get(&m[1]).cloned())
+    };
+
+    // Folders: Claude projects + Git viewer repos.
+    let projects: Vec<Value> = crate::claude::Claude::projects(core)
+        .map(|l| l.iter().map(crate::claude::Project::json).collect())
+        .unwrap_or_default();
+    let mut folders: IndexMap<String, ()> = IndexMap::new();
+    for p in &projects {
+        if let Some(path) = p["path"].as_str() {
+            folders.insert(path.to_string(), ());
+        }
+    }
+    for r in crate::git::Registry::list(&core.db).unwrap_or_default() {
+        folders.insert(r.path, ());
+    }
+    let since = now_local() - chrono::Duration::days(120);
+    let since_iso = since.to_rfc3339();
+    // Only the user's own commits: author name (git user.name) or email (user.email) must match.
+    let mut found: HashSet<(String, String, String)> = HashSet::new(); // (date, page id, sha)
+    for dir in folders.keys() {
+        let p = std::path::Path::new(dir);
+        if !p.join(".git").exists() {
+            continue;
+        }
+        let res: Result<(), crate::git::exec::GitError> = async {
+            let cfg = |k: &'static str| crate::git::exec::run_allow(p, &["config", k], &[1]);
+            let names: HashSet<String> = [cfg("user.name").await?.trim().to_lowercase()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect();
+            let emails: HashSet<String> = [cfg("user.email").await?.trim().to_lowercase()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect();
+            if names.is_empty() && emails.is_empty() {
+                return Ok(()); // can't tell whose commits they are
+            }
+            let heads_out = crate::git::exec::run(
+                p,
+                &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+            )
+            .await?;
+            let heads: Vec<&str> = heads_out.lines().filter(|l| !l.is_empty()).collect();
+            let base = ["main", "master", "develop"]
+                .into_iter()
+                .find(|h| heads.contains(h));
+            for h in &heads {
+                let Some(page) = branch_task(Some(h)) else {
+                    continue;
+                };
+                if Some(*h) == base {
+                    continue;
+                }
+                let rf = format!("refs/heads/{h}");
+                let since_arg = format!("--since={since_iso}");
+                let mut args = vec![
+                    "log",
+                    rf.as_str(),
+                    "--no-merges",
+                    since_arg.as_str(),
+                    "--format=%H%x09%aI%x09%an%x09%ae",
+                ];
+                let not_ref = base.map(|b| format!("refs/heads/{b}"));
+                if let Some(n) = &not_ref {
+                    args.extend(["--not", n.as_str()]);
+                }
+                args.push("--");
+                let out = crate::git::exec::run(p, &args).await?;
+                for line in out.lines() {
+                    let mut f = line.split('\t');
+                    let (Some(sha), Some(at)) = (f.next(), f.next()) else {
+                        continue;
+                    };
+                    let (name, email) = (f.next().unwrap_or(""), f.next().unwrap_or(""));
+                    if sha.is_empty() || at.is_empty() {
+                        continue;
+                    }
+                    let mine = names.contains(&name.trim().to_lowercase())
+                        || (!email.is_empty() && emails.contains(&email.trim().to_lowercase()));
+                    if !mine {
+                        continue;
+                    }
+                    let Ok(t) = DateTime::parse_from_rfc3339(at) else {
+                        continue;
+                    };
+                    let day = local_day(t.with_timezone(&Local));
+                    found.insert((day, page.clone(), sha.to_string()));
+                }
+            }
+            Ok(())
+        }
+        .await;
+        let _ = res; // a broken repo must not break the dashboard
+    }
+    // Drop commits logged earlier that are not the user's (older versions logged everyone's).
+    let since_day = local_day(since);
+    {
+        let c = core.db.conn();
+        log_all(&c, "commit", found.iter().map(|(d, p, sha)| (d.as_str(), p.as_str(), sha.as_str())))?;
+        let old: Vec<(i64, String, String, String)> = c
+            .prepare(
+                "SELECT id, date, page_id, ref FROM activity WHERE kind = 'commit' AND date >= ?1",
+            )?
+            .query_map([&since_day], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        for (id, date, page, r) in old {
+            if !found.contains(&(date, page, r)) {
+                c.execute("DELETE FROM activity WHERE id = ?1", [id])?;
+            }
+        }
+    }
+    // Claude sessions: linked, on a task branch, or tagged with the task id.
+    let session_links: HashMap<&str, &str> = links
+        .iter()
+        .filter_map(|l| Some((l.2.as_deref()?, l.0.as_str())))
+        .collect();
+    for p in &projects {
+        let Some(pid) = p["id"].as_i64() else {
+            continue;
+        };
+        let list = core.claude.sessions(core, pid).await.unwrap_or_default();
+        for s in list {
+            let sid = s["id"].as_str().unwrap_or("");
+            let page = session_links
+                .get(sid)
+                .map(|p| p.to_string())
+                .or_else(|| branch_task(s["gitBranch"].as_str()))
+                .or_else(|| {
+                    s["tag"]
+                        .as_str()
+                        .and_then(|t| id_of.get(&t.to_uppercase()).cloned())
+                });
+            let Some(page) = page else { continue };
+            // Days someone typed into the session (from its transcript). Without the file, the
+            // first and last activity dates as before.
+            let typed = p["path"].as_str().and_then(|path| prompt_days_of(core, path, sid));
+            let days: HashSet<String> = match typed {
+                Some(days) => {
+                    // Replace what was logged from file dates before (e.g. a lone notification).
+                    let c = core.db.conn();
+                    let old: Vec<(i64, String, String)> = c
+                        .prepare("SELECT id, date, page_id FROM activity WHERE kind = 'session' AND ref = ?1")?
+                        .query_map([sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                        .collect::<Result<_, _>>()?;
+                    for (id, _, _) in old.iter().filter(|(_, d, pg)| *pg != page || !days.contains(d)) {
+                        c.execute("DELETE FROM activity WHERE id = ?1", [id])?;
+                    }
+                    days
+                }
+                None => [s["lastModified"].as_f64(), s["createdAt"].as_f64()]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(ms_day)
+                    .collect(),
+            };
+            for d in days {
+                log(core, &d, &page, "session", sid)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+// --- inputs ------------------------------------------------------------------------------
+
+fn named<'a>(list: &[&'a PropertyMeta], re: &str) -> Option<&'a PropertyMeta> {
+    let re = ci(re);
+    list.iter().find(|p| re.is_match(&p.name)).copied()
+}
+
+fn of_type<'a>(schema: &'a [PropertyMeta], types: &[&str]) -> Vec<&'a PropertyMeta> {
+    schema
+        .iter()
+        .filter(|p| types.contains(&p.kind.as_str()))
+        .collect()
+}
+
+async fn load_projects(core: &Core, b: &Board) -> HashMap<String, (String, String)> {
+    let mut out = HashMap::new();
+    let Some(ds) = &b.mapping.projects else {
+        return out;
+    };
+    let schema = core
+        .notion
+        .schema(core, ds, false)
+        .await
+        .unwrap_or_default();
+    let code = named(
+        &of_type(&schema, &["rich_text", "select", "unique_id", "formula"]),
+        "code|รหัส|abbr|key",
+    );
+    for p in Notion::pages_of(core, Some(ds)).unwrap_or_default() {
+        let name = if p.title.is_empty() {
+            "—".to_string()
+        } else {
+            p.title.clone()
+        };
+        let c = code
+            .map(|c| prop_text(p.props.get(&c.id)))
+            .unwrap_or_default();
+        out.insert(p.id, (name, c));
+    }
+    out
+}
+
+fn task_infos(
+    b: &Board,
+    projects: &HashMap<String, (String, String)>,
+) -> IndexMap<String, TaskInfo> {
+    let m = &b.mapping.tasks;
+    b.tasks
+        .iter()
+        .map(|t| {
+            let (mut project_name, mut project_code) = ("—".to_string(), "—".to_string());
+            match m.project.as_ref().and_then(|p| t.props.get(p)) {
+                Some(PropValue::Relation { ids }) if !ids.is_empty() => {
+                    if let Some((n, c)) = projects.get(&ids[0]) {
+                        project_name = n.clone();
+                        if !c.is_empty() {
+                            project_code = c.clone();
+                        }
+                    }
+                }
+                Some(v) => {
+                    let s = prop_text(Some(v));
+                    if !s.is_empty() {
+                        project_name = s;
+                    }
+                }
+                None => {}
+            }
+            let id = m
+                .task_id
+                .as_ref()
+                .map(|p| prop_text(t.props.get(p)))
+                .unwrap_or_default();
+            let task_id = if id.is_empty() {
+                t.title.chars().take(40).collect()
+            } else {
+                id
+            };
+            (
+                t.id.clone(),
+                TaskInfo {
+                    page_id: t.id.clone(),
+                    task_id,
+                    title: t.title.clone(),
+                    project_name,
+                    project_code,
+                },
+            )
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct NotionDays {
+    leave: DayMap<Leave>,
+    holiday: DayMap<String>,
+    ot: DayMap<Ot>,
+    leave_src: Option<String>,
+    ot_src: Option<String>,
+}
+
+fn expand(v: Option<&PropValue>) -> Vec<String> {
+    let Some(PropValue::Date { date: Some(d) }) = v else {
+        return vec![];
+    };
+    let s = d.start.get(..10).unwrap_or(&d.start).to_string();
+    let e = d.end.as_deref().unwrap_or(&d.start);
+    let e = e.get(..10).unwrap_or(e).to_string();
+    if e < s {
+        return vec![s];
+    }
+    each_day(&s, &e).into_iter().take(60).collect()
+}
+
+fn join_names(list: &[Option<&PropertyMeta>]) -> String {
+    list.iter()
+        .flatten()
+        .map(|p| p.name.as_str())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// Leave / holidays / OT from the mapped Notion data sources (properties detected by type/name).
+async fn notion_days(core: &Core, b: &Board) -> NotionDays {
+    let mut out = NotionDays::default();
+    let m = &b.mapping;
+    if let Some(ds) = &m.leave {
+        let schema = core
+            .notion
+            .schema(core, ds, false)
+            .await
+            .unwrap_or_default();
+        let dates = of_type(&schema, &["date"]);
+        let date = named(&dates, "date|วัน").or(dates.first().copied());
+        let type_prop = named(
+            &of_type(&schema, &["select", "status", "multi_select"]),
+            "type|ประเภท|kind",
+        )
+        .or(of_type(&schema, &["select", "status"]).first().copied())
+        .or(of_type(&schema, &["title"]).first().copied());
+        let half_prop = named(
+            &of_type(&schema, &["checkbox", "select", "status"]),
+            "half|ครึ่ง|period|ช่วง",
+        );
+        // A team calendar ("Dev Calendar"): only the user's own rows count as leave.
+        let peoples = of_type(&schema, &["people"]);
+        let people = named(&peoples, "person|people|who|employee|staff|member|ผู้|ชื่อ|คน")
+            .or(peoples.first().copied());
+        let me = my_notion_ids(core, b);
+        out.leave_src = Some(join_names(&[date, type_prop, half_prop, people]));
+        let half_re = ci("half|ครึ่ง|morning|afternoon|เช้า|บ่าย");
+        let company_re = ci("holiday|วันหยุด|outing|เที่ยว");
+        let leave_title = ci("^leave$");
+        for p in Notion::pages_of(core, Some(ds)).unwrap_or_default() {
+            let mut kind = type_prop
+                .map(|t| prop_text(p.props.get(&t.id)))
+                .unwrap_or_default();
+            if kind.is_empty() {
+                kind = if p.title.is_empty() {
+                    "Leave".into()
+                } else {
+                    p.title.clone()
+                };
+            }
+            let hv = half_prop.and_then(|h| p.props.get(&h.id));
+            let half = match hv {
+                Some(PropValue::Checkbox { checkbox }) => *checkbox,
+                v => half_re.is_match(&prop_text(v)),
+            };
+            let who: Vec<&str> = match people.and_then(|x| p.props.get(&x.id)) {
+                Some(PropValue::People { people }) => {
+                    people.iter().map(|u| u.id.as_str()).collect()
+                }
+                _ => vec![],
+            };
+            // Company-wide days (holiday, outing) apply to everyone listed or to nobody in particular.
+            let company = company_re.is_match(&kind);
+            // Until we know who the user is, keep every row (a personal leave database).
+            if !me.is_empty() && !company && !who.is_empty() && !who.iter().any(|u| me.contains(*u))
+            {
+                continue;
+            }
+            if !me.is_empty() && who.is_empty() && people.is_some() && !company {
+                continue;
+            }
+            for day in date.map(|d| expand(p.props.get(&d.id))).unwrap_or_default() {
+                if company {
+                    let label = if !p.title.is_empty() && !leave_title.is_match(&p.title) {
+                        p.title.clone()
+                    } else {
+                        kind.clone()
+                    };
+                    out.holiday.insert(day, label);
+                } else if out.leave.get(&day).is_none_or(|prev| prev.half) {
+                    // A full day wins over a half day on the same date.
+                    out.leave.insert(
+                        day,
+                        Leave {
+                            kind: kind.clone(),
+                            half,
+                        },
+                    );
+                }
+            }
+        }
+    }
+    if let Some(ds) = &m.ot {
+        let schema = core
+            .notion
+            .schema(core, ds, false)
+            .await
+            .unwrap_or_default();
+        let dates = of_type(&schema, &["date"]);
+        let date = named(&dates, "date|วัน").or(dates.first().copied());
+        let hours = named(
+            &of_type(&schema, &["number", "formula"]),
+            "hour|ชั่วโมง|ชม|time",
+        )
+        .or(of_type(&schema, &["number"]).first().copied());
+        let rel = of_type(&schema, &["relation"])
+            .into_iter()
+            .find(|p| p.relation_to.as_deref() == Some(m.tasks.data_source_id.as_str()));
+        out.ot_src = Some(join_names(&[date, hours, rel]));
+        for p in Notion::pages_of(core, Some(ds)).unwrap_or_default() {
+            let h: f64 = hours
+                .map(|x| prop_text(p.props.get(&x.id)))
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(f64::NAN);
+            let page_id = match rel.and_then(|r| p.props.get(&r.id)) {
+                Some(PropValue::Relation { ids }) => ids.first().cloned(),
+                _ => None,
+            };
+            for day in date
+                .map(|d| expand(p.props.get(&d.id)))
+                .unwrap_or_default()
+                .into_iter()
+                .take(1)
+            {
+                if h.is_finite() && h > 0.0 {
+                    let prev = out.ot.get(&day).map(|o| o.hours).unwrap_or(0.0);
+                    out.ot.insert(
+                        day,
+                        Ot {
+                            hours: prev + h,
+                            page_id: page_id.clone(),
+                        },
+                    );
+                }
+            }
+        }
+    }
+    out
+}
+
+struct CalDays {
+    on: bool,
+    leave: DayMap<Leave>,
+    bd: DayMap<String>,
+}
+
+fn stored_map(core: &Core, key: &str) -> serde_json::Map<String, Value> {
+    match core.db.setting(key).ok().flatten() {
+        Some(Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    }
+}
+
+fn to_leave(v: &Value) -> Option<Leave> {
+    Some(Leave {
+        kind: v["type"].as_str()?.to_string(),
+        half: v["half"].as_bool().unwrap_or(false),
+    })
+}
+
+/// Days read from the calendar: the user's leave and BD meetings. Kept per date in settings,
+/// because the calendar cache only covers a sliding window: dates inside it are refreshed,
+/// older ones stay.
+fn calendar_days(core: &Core) -> R<CalDays> {
+    let stored_leave = stored_map(core, CAL_LEAVE_KEY);
+    let stored_bd = stored_map(core, CAL_BD_KEY);
+    let st = core
+        .dashboard
+        .test_calendar
+        .lock()
+        .unwrap()
+        .clone()
+        .unwrap_or_else(|| core.calendar.state(core));
+    let read = |l: &serde_json::Map<String, Value>, b: &serde_json::Map<String, Value>| CalDays {
+        on: false,
+        leave: l
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), to_leave(v)?)))
+            .collect(),
+        bd: b
+            .iter()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+            .collect(),
+    };
+    if st["connected"] != true {
+        return Ok(read(&stored_leave, &stored_bd));
+    }
+    let now = now_local();
+    let ms = |d: i64| chrono::Duration::milliseconds(d);
+    let from = local_day(now - ms(crate::google::BACK_MS) + chrono::Duration::days(1));
+    let to = local_day(now + ms(crate::google::AHEAD_MS) - chrono::Duration::days(1));
+    let events = st["events"].as_array().cloned().unwrap_or_default();
+    let me = leave::Me {
+        emails: st["account"]
+            .as_str()
+            .map(|a| vec![a.to_string()])
+            .unwrap_or_default(),
+        names: leave_names(core),
+    };
+    let found_leave: Vec<(String, Value)> = leave::calendar_leave(&events, &me)
+        .into_iter()
+        .map(|(d, l)| {
+            (
+                d,
+                json!({ "type": l.kind, "half": l.half, "title": l.title }),
+            )
+        })
+        .collect();
+    let found_bd: Vec<(String, Value)> = leave::calendar_bd(&events, &bd_keywords(core))
+        .into_iter()
+        .map(|(d, t)| (d, json!(t)))
+        .collect();
+    let merge = |key: &str,
+                 stored: &serde_json::Map<String, Value>,
+                 found: Vec<(String, Value)>|
+     -> R<serde_json::Map<String, Value>> {
+        let mut next = serde_json::Map::new();
+        for (day, v) in stored {
+            if *day < from || *day > to {
+                next.insert(day.clone(), v.clone());
+            }
+        }
+        next.extend(found);
+        if &next != stored {
+            core.db.put_setting(key, &Value::Object(next.clone()))?;
+        }
+        Ok(next)
+    };
+    let l = merge(CAL_LEAVE_KEY, &stored_leave, found_leave)?;
+    let b = merge(CAL_BD_KEY, &stored_bd, found_bd)?;
+    Ok(CalDays {
+        on: true,
+        ..read(&l, &b)
+    })
+}
+
+struct Days {
+    days: Vec<TsDay>,
+    board: std::sync::Arc<Board>,
+    /// Per task: commits, distinct Claude sessions.
+    counts: HashMap<String, (usize, HashSet<String>)>,
+    tasks: IndexMap<String, TaskInfo>,
+    notion: NotionDays,
+    cal: CalDays,
+}
+
+fn weight(kind: &str) -> f64 {
+    match kind {
+        "session" => 2.0,
+        _ => 1.0, // commit, status, active
+    }
+}
+
+async fn days(core: &Core, from: &str, to: &str) -> R<Days> {
+    if board(core).await?.is_none() {
+        return Err(DashError(404, no_mapping().into()));
+    }
+    let _ = snapshot(core).await;
+    // The app scans in the background; wait only when nothing was ever scanned.
+    let never = || {
+        core.db
+            .conn()
+            .query_row("SELECT NOT EXISTS (SELECT 1 FROM activity WHERE kind IN ('commit', 'session'))", [], |r| r.get::<_, bool>(0))
+            .unwrap_or(true)
+    };
+    if !core.dashboard.background.load(std::sync::atomic::Ordering::Relaxed) || never() {
+        scan(core, false).await?;
+    }
+    let b = board(core)
+        .await?
+        .ok_or_else(|| DashError(404, no_mapping().into()))?;
+    let projects = load_projects(core, &b).await;
+    let tasks = task_infos(&b, &projects);
+    let rows: Vec<(String, String, String, String)> = {
+        let c = core.db.conn();
+        let mut st = c.prepare(
+            "SELECT date, page_id, kind, ref FROM activity WHERE date >= ?1 AND date <= ?2",
+        )?;
+        let rows = st
+            .query_map([from, to], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        rows
+    };
+    let mut weights: HashMap<String, HashMap<String, f64>> = HashMap::new();
+    let mut counts: HashMap<String, (usize, HashSet<String>)> = HashMap::new();
+    // Status / in-progress marks count only for the user's own tasks; commits (by the user's git
+    // identity) and sessions always count.
+    let mine = my_task_ids(core, &b);
+    for (date, page, kind, r) in rows {
+        if !tasks.contains_key(&page) {
+            continue;
+        }
+        if let Some(m) = &mine {
+            if (kind == "status" || kind == "active") && !m.contains(&page) {
+                continue;
+            }
+        }
+        *weights
+            .entry(date)
+            .or_default()
+            .entry(page.clone())
+            .or_default() += weight(&kind);
+        let c = counts.entry(page).or_default();
+        if kind == "commit" {
+            c.0 += 1;
+        }
+        if kind == "session" {
+            c.1.insert(r);
+        }
+    }
+    let mut notion = notion_days(core, &b).await;
+    let cal = calendar_days(core)?;
+    if cal.on {
+        notion.leave_src = Some(match notion.leave_src.take().filter(|s| !s.is_empty()) {
+            Some(s) => format!("{s} + Google Calendar"),
+            None => "Google Calendar".into(),
+        });
+    }
+    let overrides: HashMap<String, Vec<TsRecord>> = {
+        let c = core.db.conn();
+        let mut st =
+            c.prepare("SELECT date, records FROM ts_overrides WHERE date >= ?1 AND date <= ?2")?;
+        let rows: Vec<(String, String)> = st
+            .query_map([from, to], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        rows.into_iter()
+            .filter_map(|(d, r)| Some((d, serde_json::from_str(&r).ok()?)))
+            .collect()
+    };
+    let today = crate::local_today();
+    let info: HashMap<String, TaskInfo> =
+        tasks.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let days = each_day(from, to)
+        .into_iter()
+        .map(|date| {
+            let input = DayInput {
+                weights: weights.get(&date).cloned().unwrap_or_default(),
+                leave: notion.leave.get(&date).or(cal.leave.get(&date)).cloned(),
+                bd: cal.bd.get(&date).cloned(),
+                holiday: notion.holiday.get(&date).cloned(),
+                ot: notion.ot.get(&date).cloned(),
+                override_: overrides.get(&date).cloned(),
+            };
+            compute_day(&date, &input, &info, &today, DEFAULT_RULES)
+        })
+        .collect();
+    Ok(Days {
+        days,
+        board: b,
+        counts,
+        tasks,
+        notion,
+        cal,
+    })
+}
+
+// --- timesheet ---------------------------------------------------------------------------
+
+fn month_range(month: &str) -> R<(String, String)> {
+    let ok = month.len() == 7
+        && month.as_bytes()[4] == b'-'
+        && month[..4].chars().all(|c| c.is_ascii_digit())
+        && matches!(month[5..].parse::<u32>(), Ok(1..=12))
+        && month[5..].chars().all(|c| c.is_ascii_digit());
+    if !ok {
+        return Err(DashError::bad(crate::i18n::t("Invalid month", "เดือนไม่ถูกต้อง")));
+    }
+    let first = NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d")
+        .map_err(|_| DashError::bad(crate::i18n::t("Invalid month", "เดือนไม่ถูกต้อง")))?;
+    let next = if first.month() == 12 {
+        NaiveDate::from_ymd_opt(first.year() + 1, 1, 1)
+    } else {
+        NaiveDate::from_ymd_opt(first.year(), first.month() + 1, 1)
+    }
+    .unwrap();
+    let last = next.pred_opt().unwrap();
+    Ok((format!("{month}-01"), last.format("%Y-%m-%d").to_string()))
+}
+
+struct Timesheet {
+    json: Value,
+    days: Vec<TsDay>,
+    summary: TsSummary,
+    extra: Days,
+}
+
+async fn timesheet(core: &Core, month: &str) -> R<Timesheet> {
+    let (from, to) = month_range(month)?;
+    let mut d = days(core, &from, &to).await?;
+    let list = std::mem::take(&mut d.days);
+    let summary = summarize(&list);
+    let json = json!({
+        "month": month,
+        "days": list,
+        "summary": summary,
+        "sources": { "leave": d.notion.leave_src, "ot": d.notion.ot_src },
+        "leaveNames": leave_names(core),
+    });
+    Ok(Timesheet {
+        json,
+        days: list,
+        summary,
+        extra: d,
+    })
+}
+
+fn set_override(core: &Core, date: &str, records: Option<Vec<TsRecord>>) -> R<()> {
+    let ok = date.len() == 10
+        && date.chars().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                c == '-'
+            } else {
+                c.is_ascii_digit()
+            }
+        });
+    if !ok {
+        return Err(DashError::bad(crate::i18n::t("Invalid date", "วันที่ไม่ถูกต้อง")));
+    }
+    let c = core.db.conn();
+    match records {
+        None => {
+            c.execute("DELETE FROM ts_overrides WHERE date = ?1", [date])?;
+        }
+        Some(r) => {
+            let text = serde_json::to_string(&r).unwrap_or_else(|_| "[]".into());
+            c.execute(
+                "INSERT INTO ts_overrides (date, records, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(date) DO UPDATE SET records = excluded.records, updated_at = excluded.updated_at",
+                (date, text, crate::now_iso_ms()),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn set_leave_names(core: &Core, names: Vec<String>) -> R<Vec<String>> {
+    let mut clean: Vec<String> = Vec::new();
+    for n in names {
+        let t = n.trim().to_string();
+        if !t.is_empty() && !clean.contains(&t) {
+            clean.push(t);
+        }
+    }
+    clean.truncate(10);
+    core.db.put_setting(LEAVE_NAMES_KEY, &json!(clean))?;
+    Ok(clean)
+}
+
+async fn export(core: &Core, month: &str, xlsx: bool) -> R<Response> {
+    let ts = timesheet(core, month).await?;
+    let rows = export_rows(&ts.days);
+    let disp = format!(
+        "attachment; filename=\"timesheet-{month}.{}\"",
+        if xlsx { "xlsx" } else { "csv" }
+    );
+    if !xlsx {
+        return Ok(Response::raw(
+            200,
+            "text/csv; charset=utf-8",
+            Some(disp),
+            to_csv(&rows).as_bytes(),
+        ));
+    }
+    use crate::export::{Cell as X, Sheet};
+    let cell = |c: &Cell| match c {
+        Cell::S(s) => X::Str(s.clone()),
+        Cell::N(n) => X::Num(*n),
+    };
+    let s = &ts.summary;
+    let st = |x: &str| X::Str(x.to_string());
+    let mut summary: Vec<Vec<X>> = vec![
+        vec![st("Month"), st(month)],
+        vec![st("Total man-hours"), X::Num(s.total_hours)],
+        vec![st("Work days"), X::Num(s.work_days as f64)],
+        vec![st("Weekdays"), X::Num(s.weekdays as f64)],
+        vec![st("Leave days"), X::Num(s.leave_days)],
+    ];
+    for (k, v) in &s.leave_by_type {
+        summary.push(vec![
+            X::Str(format!("  {k}")),
+            X::Num(v.as_f64().unwrap_or(0.0)),
+        ]);
+    }
+    summary.push(vec![st("Company holidays"), X::Num(s.holidays as f64)]);
+    summary.push(vec![st("OT hours"), X::Num(s.ot_hours)]);
+    summary.push(vec![]);
+    summary.push(vec![
+        st("Project name"),
+        st("Project code"),
+        st("Man-hours"),
+    ]);
+    for p in &s.by_project {
+        summary.push(vec![
+            X::Str(p.name.clone()),
+            X::Str(p.code.clone()),
+            X::Num(p.hours),
+        ]);
+    }
+    let bytes = crate::export::xlsx(&[
+        Sheet {
+            name: "Timesheet".into(),
+            rows: rows.iter().map(|r| r.iter().map(cell).collect()).collect(),
+        },
+        Sheet {
+            name: "Summary".into(),
+            rows: summary,
+        },
+    ]);
+    Ok(Response::raw(
+        200,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        Some(disp),
+        &bytes,
+    ))
+}
+
+// --- config + points ---------------------------------------------------------------------
+
+/// Sprint numbers and dates from Notion, when the Tasks filter follows a sprint relation and
+/// those pages have a date range and a number in their name ("Sprint 103", 7–18 Dec): the latest
+/// sprint that has started becomes the anchor, and the gap from the one before (or after) it the
+/// length. Without such pages the configured anchor stays.
+/// "Sprint 103" → 103.
+fn sprint_number(title: &str) -> Option<i64> {
+    static NUM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\d+)\D*$").unwrap());
+    NUM.captures(title)?[1].parse().ok()
+}
+
+fn notion_sprints<'a>(related: impl Iterator<Item = &'a Task>, mut cfg: PointsConfig, today: &str) -> PointsConfig {
+    let mut list: Vec<(String, i64)> = related
+        .filter_map(|t| {
+            let start = t.props.values().find_map(|v| match v {
+                PropValue::Date { date: Some(d) } => d.start.get(..10).map(str::to_string),
+                _ => None,
+            })?;
+            parse_day(&start)?;
+            let n = sprint_number(&t.title)?;
+            Some((start, n))
+        })
+        .collect();
+    list.sort();
+    list.dedup();
+    let Some(i) = list.iter().rposition(|(s, _)| s.as_str() <= today) else {
+        return cfg;
+    };
+    let gap = |a: &str, b: &str| -> Option<i64> { Some((parse_day(b)? - parse_day(a)?).num_days()) };
+    let len = if i > 0 {
+        gap(&list[i - 1].0, &list[i].0)
+    } else {
+        list.get(i + 1).and_then(|n| gap(&list[i].0, &n.0))
+    };
+    cfg.sprint_anchor = list[i].0.clone();
+    cfg.sprint_anchor_number = list[i].1;
+    if let Some(len) = len.filter(|l| (1..=60).contains(l)) {
+        cfg.sprint_days = len;
+    }
+    cfg
+}
+
+/// Points config with sprints taken from Notion when it has them (then `true`).
+async fn sprint_config(core: &Core) -> R<(PointsConfig, bool)> {
+    let cfg = config(core);
+    Ok(match board(core).await? {
+        Some(b) => {
+            let n = notion_sprints(b.related.values(), cfg.clone(), &crate::local_today());
+            let from_notion = n != cfg;
+            (n, from_notion)
+        }
+        None => (cfg, false),
+    })
+}
+
+fn config(core: &Core) -> PointsConfig {
+    points_config(&core.db)
+}
+
+/// The saved point rules, or the defaults.
+pub(crate) fn points_config(db: &crate::db::Db) -> PointsConfig {
+    db
+        .setting(CONFIG_KEY)
+        .ok()
+        .flatten()
+        .and_then(|v| PointsConfig::parse(&v).ok())
+        .unwrap_or_default()
+}
+
+async fn points(core: &Core, offset: i64) -> R<Value> {
+    let (cfg, from_notion) = sprint_config(core).await?;
+    let cur = sprint_of(&crate::local_today(), &cfg);
+    let target = sprint_of(&add_days(&cur.start, offset * cfg.sprint_days), &cfg);
+    let first = sprint_of(&add_days(&target.start, -4 * cfg.sprint_days), &cfg);
+    let d = days(core, &first.start, &target.end).await?;
+    let m = &d.board.mapping;
+    let diff_meta = m
+        .tasks
+        .difficulty
+        .as_ref()
+        .and_then(|id| d.board.schema.iter().find(|p| &p.id == id));
+    let difficulty = |t: &Task| -> Difficulty {
+        if let Some(meta) = diff_meta {
+            let v = t.props.get(&meta.id);
+            let n = match v {
+                Some(PropValue::Number { number }) => number.map(js_round),
+                _ => difficulty_from_text(&prop_text(v)),
+            };
+            if let Some(n) = n {
+                return Difficulty {
+                    value: n.clamp(1, 5),
+                    source: "notion",
+                    why: format!("{} = {}", meta.name, prop_text(v)),
+                };
+            }
+        }
+        let (commits, sessions) = d
+            .counts
+            .get(&t.id)
+            .map(|c| (c.0, c.1.len()))
+            .unwrap_or((0, 0));
+        estimate_difficulty(commits, sessions, &cfg)
+    };
+    let by_id: HashMap<&str, &Task> = d.board.tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+
+    // Which tasks count: the ones Notion puts in that sprint (its Sprint relation, when the Tasks
+    // filter follows one), and in the current sprint only those in the configured statuses
+    // (`pointStatuses`, e.g. In progress / In review). Past sprints keep their tasks whatever their status is now.
+    let sprint_prop = d.board.filter.iter().flat_map(|f| f.conds.iter()).find_map(|c| match c {
+        FilterCond::Related { prop_id, .. } => Some(prop_id.as_str()),
+        _ => None,
+    });
+    let sprint_no: HashMap<&str, i64> = d
+        .board
+        .related
+        .values()
+        .filter_map(|t| Some((t.id.as_str(), sprint_number(&t.title)?)))
+        .collect();
+    let in_sprint = |t: &Task, n: i64| -> bool {
+        // Sprint numbers only line up when the dates came from Notion too.
+        let Some(prop) = sprint_prop.filter(|_| from_notion) else {
+            return true;
+        };
+        match t.props.get(prop) {
+            Some(PropValue::Relation { ids }) => ids.iter().any(|id| sprint_no.get(id.as_str()) == Some(&n)),
+            _ => false,
+        }
+    };
+    let status_prop = m.tasks.status.as_ref();
+    let wanted: Vec<String> = cfg.point_statuses.iter().map(|s| s.trim().to_lowercase()).collect();
+    let status_known = d
+        .board
+        .tasks
+        .iter()
+        .any(|t| option_of(t, status_prop).is_some_and(|(_, n)| wanted.contains(&n.to_lowercase())));
+    let status_ok = |t: &Task| -> bool {
+        !status_known || option_of(t, status_prop).is_some_and(|(_, n)| wanted.contains(&n.to_lowercase()))
+    };
+    let counts = |t: &Task, n: i64| in_sprint(t, n) && (n != cur.number || status_ok(t));
+    let mut diffs: HashMap<&str, Difficulty> = HashMap::new();
+
+    // Each day is worth its timesheet hours at `dayPoints` per 8 h (full day 2, half day 1, OT
+    // on top), capped at what the day can hold. Hours × difficulty only decide how that is
+    // split between the day's tasks, so one day never goes over without reported OT.
+    #[derive(Default)]
+    struct Acc {
+        hours: f64,
+        points: f64,
+        days: usize,
+        why: Vec<String>,
+    }
+    #[derive(Default)]
+    struct Cap {
+        normal: f64,
+        ot: f64,
+        /// Points of days with no counted task (worked days, and days still ahead).
+        unassigned: f64,
+        full: usize,
+        half: usize,
+        leave: usize,
+        holiday: usize,
+        bd: usize,
+    }
+    let mut acc: HashMap<(i64, &str), Acc> = HashMap::new();
+    let mut caps: HashMap<i64, Cap> = HashMap::new();
+    for day in &d.days {
+        let sprint = sprint_of(&day.date, &cfg).number;
+        let (normal, ot) = day_capacity(day, &cfg);
+        let c = caps.entry(sprint).or_default();
+        c.normal += normal;
+        c.ot += ot;
+        if (1..=5).contains(&day.dow) {
+            match day.kind {
+                "work" | "empty" | "future" => c.full += 1,
+                "half" => c.half += 1,
+                "leave" => c.leave += 1,
+                "holiday" => c.holiday += 1,
+                "bd" => c.bd += 1,
+                _ => {}
+            }
+        }
+        // The day is worth what it can hold (2, half day 1, + OT); the counted tasks that have
+        // hours that day share it. Otherwise it goes to the sprint's pool (below).
+        let budget = normal + ot;
+        let mut hours: IndexMap<&str, f64> = IndexMap::new();
+        for r in &day.records {
+            if let Some(p) = r.page_id.as_deref().filter(|p| by_id.contains_key(p)) {
+                if r.man_hour > 0.0 && counts(by_id[p], sprint) {
+                    *hours.entry(p).or_default() += r.man_hour;
+                }
+            }
+        }
+        if hours.is_empty() || budget == 0.0 {
+            c.unassigned += budget;
+            continue;
+        }
+        let mut weights = Vec::with_capacity(hours.len());
+        for (p, h) in &hours {
+            let diff = diffs.entry(p).or_insert_with(|| difficulty(by_id[p]));
+            weights.push(h * diff.value as f64);
+        }
+        let parts = split_points(budget, &weights);
+        let jn = crate::export::js_num;
+        let date = parse_day(&day.date).map(|t| t.format("%d/%m").to_string()).unwrap_or_default();
+        for (((p, h), w), pts) in hours.iter().zip(&weights).zip(&parts) {
+            let a = acc.entry((sprint, p)).or_default();
+            a.hours += h;
+            a.points += pts;
+            a.days += 1;
+            a.why.push(if hours.len() == 1 {
+                crate::tr!("{date}: {} h, the only task that day → {} points", "{date}: {} ชม. งานเดียวของวัน → {} point", jn(*h), jn(*pts))
+            } else {
+                crate::tr!(
+                    "{date}: {} h × difficulty {} = {} of {} → {} of the day's {} points",
+                    "{date}: {} ชม. × ความยาก {} = {} จาก {} → {} จาก {} point ของวัน",
+                    jn(*h),
+                    diffs[p].value,
+                    jn(*w),
+                    jn(weights.iter().sum::<f64>()),
+                    jn(*pts),
+                    jn(budget)
+                )
+            });
+        }
+    }
+    // The pool (days without hours on a counted task, and days ahead) goes to the sprint's
+    // counted tasks by hours × difficulty over the whole sprint, so the sprint adds up to what
+    // it can hold. Counted tasks: Notion's sprint members (status filter for the current one),
+    // else the ones with hours in it.
+    let jn = crate::export::js_num;
+    let numbers: Vec<i64> = caps.keys().copied().collect();
+    for n in numbers {
+        let pool = caps[&n].unassigned;
+        if pool <= 0.0 {
+            continue;
+        }
+        let mut members: Vec<&str> = if from_notion && sprint_prop.is_some() {
+            d.board.tasks.iter().filter(|t| counts(t, n)).map(|t| t.id.as_str()).collect()
+        } else {
+            acc.keys().filter(|(s, _)| *s == n).map(|(_, p)| *p).collect()
+        };
+        members.sort();
+        if members.is_empty() {
+            continue;
+        }
+        let weights: Vec<f64> = members
+            .iter()
+            .map(|p| {
+                let h = acc.get(&(n, *p)).map(|a| a.hours).unwrap_or(0.0).max(1.0);
+                let diff = diffs.entry(p).or_insert_with(|| difficulty(by_id[p]));
+                h * diff.value as f64
+            })
+            .collect();
+        let parts = split_points(pool, &weights);
+        for ((p, w), pts) in members.iter().zip(&weights).zip(&parts) {
+            if *pts == 0.0 {
+                continue;
+            }
+            let a = acc.entry((n, p)).or_default();
+            a.points += pts;
+            a.why.push(crate::tr!(
+                "Sprint days without hours on a task, and days still ahead ({} points), shared by hours × difficulty over the whole sprint: {} of {} → {} points",
+                "วันที่ไม่มีชั่วโมงของ task ใน sprint และวันที่ยังไม่ถึง ({} point) แบ่งตามชั่วโมง × ความยากทั้ง sprint: {} จาก {} → {} point",
+                jn(pool),
+                jn(*w),
+                jn(weights.iter().sum::<f64>()),
+                jn(*pts)
+            ));
+        }
+        caps.get_mut(&n).unwrap().unassigned = 0.0;
+    }
+    let cap_json = |n: i64| {
+        let c = caps.get(&n);
+        let f = |g: fn(&Cap) -> f64| num(c.map(g).unwrap_or(0.0));
+        let u = |g: fn(&Cap) -> usize| c.map(g).unwrap_or(0);
+        json!({
+            "points": f(|c| c.normal + c.ot), "normal": f(|c| c.normal), "ot": f(|c| c.ot),
+            "unassigned": f(|c| c.unassigned),
+            "fullDays": u(|c| c.full), "halfDays": u(|c| c.half), "leaveDays": u(|c| c.leave),
+            "holidays": u(|c| c.holiday), "bdDays": u(|c| c.bd),
+        })
+    };
+    let total_of = |n: i64| -> f64 {
+        acc.iter()
+            .filter(|((s, _), _)| *s == n)
+            .map(|(_, a)| a.points)
+            .sum()
+    };
+    let history: Vec<Value> = (0..5)
+        .map(|i| {
+            let s = sprint_of(&add_days(&first.start, i * cfg.sprint_days), &cfg);
+            json!({ "number": s.number, "start": s.start, "end": s.end,
+                    "points": num(total_of(s.number)), "capacity": cap_json(s.number)["points"] })
+        })
+        .collect();
+    let mut rows: Vec<(&str, &Acc)> = acc
+        .iter()
+        .filter(|((s, _), _)| *s == target.number)
+        .map(|((_, p), a)| (*p, a))
+        .collect();
+    rows.sort_by(|a, b| {
+        b.1.points
+            .partial_cmp(&a.1.points)
+            .unwrap()
+            .then(b.1.hours.partial_cmp(&a.1.hours).unwrap())
+            .then(a.0.cmp(b.0))
+    });
+    let tasks: Vec<Value> = rows
+        .iter()
+        .map(|(p, a)| {
+            let t = by_id[p];
+            json!({
+                "pageId": t.id,
+                "taskId": d.tasks.get(&t.id).map(|i| i.task_id.clone()).unwrap_or_default(),
+                "title": t.title,
+                "sprint": target.number,
+                "hours": num(a.hours),
+                "days": a.days,
+                "difficulty": diffs[p],
+                "points": num(a.points),
+                "why": a.why,
+            })
+        })
+        .collect();
+    // Break Down days earn nothing ("free" work), but show what was done on them: tasks with a
+    // commit, a typed Claude prompt or a status change that day.
+    let mut breakdown: Vec<Value> = Vec::new();
+    for day in d.days.iter().filter(|x| {
+        (x.kind == "bd" || x.bd == Some(true)) && x.date >= target.start && x.date <= target.end
+    }) {
+        let ids: Vec<String> = {
+            let c = core.db.conn();
+            let mut st = c.prepare(
+                "SELECT DISTINCT page_id FROM activity WHERE date = ?1 AND kind IN ('commit', 'session', 'status') ORDER BY page_id",
+            )?;
+            let rows = st.query_map([&day.date], |r| r.get::<_, String>(0))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        let worked: Vec<Value> = ids
+            .iter()
+            .filter_map(|id| {
+                let i = d.tasks.get(id)?;
+                Some(json!({ "pageId": id, "taskId": i.task_id, "title": i.title }))
+            })
+            .collect();
+        // A BD that fell on a leave day is listed only if something was done anyway.
+        if day.kind != "bd" && worked.is_empty() {
+            continue;
+        }
+        let label = day.records.first().map(|r| r.title.clone()).unwrap_or_default();
+        breakdown.push(json!({ "date": day.date, "label": label, "tasks": worked }));
+    }
+    Ok(json!({
+        "sprint": target,
+        "isCurrent": target.number == cur.number,
+        "tasks": tasks,
+        "breakdown": breakdown,
+        "total": num(total_of(target.number)),
+        "capacity": cap_json(target.number),
+        "totalTasks": d.board.tasks.len(),
+        "history": history,
+        "config": cfg,
+        "difficultyProperty": diff_meta.map(|m| m.name.clone()),
+    }))
+}
+
+// --- overview ----------------------------------------------------------------------------
+
+/// What the Dashboard's overview tab shows: sprint, due tasks, month, leave, upcoming days.
+async fn overview(core: &Core) -> R<Value> {
+    let today = crate::local_today();
+    let (cfg, _) = sprint_config(core).await?;
+    let cur = sprint_of(&today, &cfg);
+    let month = &today[..7];
+    let ts = timesheet(core, month).await?;
+    let b = &ts.extra.board;
+    let m = &b.mapping;
+
+    // Sprint tasks: the Tasks view filter without its status condition (so Done shows too);
+    // without a filter, the user's own tasks that are not done.
+    let status_meta = m
+        .tasks
+        .status
+        .as_ref()
+        .and_then(|id| b.schema.iter().find(|p| &p.id == id));
+    let (re_progress, re_done) = (ci("progress"), ci("complete|done"));
+    let group_of = |opt: Option<&str>| -> &'static str {
+        let g = status_meta
+            .and_then(|meta| meta.groups.as_ref())
+            .and_then(|gs| {
+                gs.iter()
+                    .find(|g| opt.is_some_and(|o| g.option_ids.iter().any(|x| x == o)))
+            })
+            .map(|g| g.name.as_str())
+            .unwrap_or("");
+        if re_progress.is_match(g) {
+            "doing"
+        } else if re_done.is_match(g) {
+            "done"
+        } else {
+            "todo"
+        }
+    };
+    let sprint = sprint_filter(b);
+    let mine = my_task_ids(core, b);
+    let mut rows: Vec<(Value, &'static str, Option<String>)> = Vec::new();
+    for t in &b.tasks {
+        let opt = option_of(t, m.tasks.status.as_ref());
+        let group = group_of(opt.as_ref().map(|o| o.0.as_str()));
+        let in_sprint = match &sprint {
+            Some(f) => passes_filter(t, Some(f), &b.related),
+            None => mine.as_ref().is_none_or(|x| x.contains(&t.id)) && group != "done",
+        };
+        if !in_sprint {
+            continue;
+        }
+        let due = match m.tasks.due.as_ref().and_then(|p| t.props.get(p)) {
+            Some(PropValue::Date { date: Some(d) }) => {
+                Some(d.start.get(..10).unwrap_or(&d.start).to_string())
+            }
+            _ => None,
+        };
+        rows.push((
+            json!({
+                "pageId": t.id, "url": t.url,
+                "taskId": ts.extra.tasks.get(&t.id).map(|i| i.task_id.clone()).unwrap_or_default(),
+                "title": t.title, "status": opt.map(|o| o.1).unwrap_or_default(), "group": group, "due": due,
+            }),
+            group,
+            due,
+        ));
+    }
+    let order = |g: &str| match g {
+        "doing" => 0,
+        "todo" => 1,
+        _ => 2,
+    };
+    rows.sort_by(|a, c| {
+        order(a.1).cmp(&order(c.1)).then_with(|| {
+            a.2.as_deref()
+                .unwrap_or("9")
+                .cmp(c.2.as_deref().unwrap_or("9"))
+        })
+    });
+    let soon = add_days(&today, 3);
+    let mut due: Vec<(Value, String)> = rows
+        .iter()
+        .filter(|r| r.1 != "done" && r.2.as_ref().is_some_and(|d| *d <= soon))
+        .map(|r| {
+            let d = r.2.clone().unwrap();
+            let mut j = r.0.clone();
+            j["overdue"] = json!(d < today);
+            (j, d)
+        })
+        .collect();
+    due.sort_by(|a, c| a.1.cmp(&c.1));
+    let days_left = each_day(&today, &cur.end)
+        .iter()
+        .filter(|d| is_weekday(d))
+        .count();
+
+    // This month so far.
+    let past: Vec<&TsDay> = ts.days.iter().filter(|d| d.date <= today).collect();
+    let target: f64 = past
+        .iter()
+        .map(|d| match d.kind {
+            "work" | "empty" | "bd" => 8.0,
+            "half" => 4.0,
+            _ => 0.0,
+        })
+        .sum();
+
+    // Leave this year + upcoming days, straight from the sources (future days included).
+    let (notion, cal) = (&ts.extra.notion, &ts.extra.cal);
+    let leave_on = |d: &str| notion.leave.get(d).or(cal.leave.get(d));
+    let year = &today[..4];
+    let mut by_type: IndexMap<String, (f64, f64)> = IndexMap::new();
+    for d in each_day(&format!("{year}-01-01"), &format!("{year}-12-31")) {
+        let Some(l) = leave_on(&d) else { continue };
+        if !is_weekday(&d) || notion.holiday.contains_key(&d) {
+            continue;
+        }
+        let e = by_type.entry(l.kind.clone()).or_default();
+        let n = if l.half { 0.5 } else { 1.0 };
+        if d <= today {
+            e.0 += n;
+        } else {
+            e.1 += n;
+        }
+    }
+    let mut leave_year: Vec<(String, (f64, f64))> = by_type.into_iter().collect();
+    leave_year.sort_by(|a, c| (c.1 .0 + c.1 .1).partial_cmp(&(a.1 .0 + a.1 .1)).unwrap());
+    let mut upcoming = Vec::new();
+    for d in each_day(&today, &add_days(&today, 30)) {
+        if !is_weekday(&d) {
+            continue;
+        }
+        if let Some(h) = notion.holiday.get(&d) {
+            upcoming.push(json!({ "date": d, "kind": "holiday", "label": h }));
+        } else if let Some(l) = leave_on(&d) {
+            upcoming.push(json!({ "date": d, "kind": if l.half { "half" } else { "leave" }, "label": l.kind }));
+        } else if cal.bd.contains_key(&d) {
+            upcoming.push(json!({ "date": d, "kind": "bd", "label": "Break Down" }));
+        }
+    }
+
+    // Commits per day, last 14 days.
+    let from = add_days(&today, -13);
+    let per_day: HashMap<String, usize> = {
+        let c = core.db.conn();
+        let mut st = c.prepare(
+            "SELECT date, COUNT(DISTINCT ref) FROM activity WHERE kind = 'commit' AND date >= ?1 AND date <= ?2 GROUP BY date",
+        )?;
+        let rows = st
+            .query_map([&from, &today], |r| {
+                Ok((r.get(0)?, r.get::<_, i64>(1)? as usize))
+            })?
+            .collect::<Result<_, _>>()?;
+        rows
+    };
+    let commits: Vec<Value> = each_day(&from, &today)
+        .into_iter()
+        .map(|d| json!({ "date": d.clone(), "count": per_day.get(&d).copied().unwrap_or(0) }))
+        .collect();
+
+    Ok(json!({
+        "today": today,
+        "sprint": { "number": cur.number, "start": cur.start, "end": cur.end, "daysLeft": days_left,
+            "tasks": rows.into_iter().map(|r| r.0).collect::<Vec<_>>() },
+        "due": due.into_iter().map(|d| d.0).collect::<Vec<_>>(),
+        "month": {
+            "month": month,
+            "hours": num(past.iter().map(|d| d.total).sum()),
+            "target": num(target),
+            "emptyDays": past.iter().filter(|d| d.kind == "empty").map(|d| d.date.clone()).collect::<Vec<_>>(),
+            "bdDays": ts.summary.bd_days,
+            "leaveDays": num(ts.summary.leave_days),
+        },
+        "leaveYear": leave_year.into_iter().map(|(t, (a, p))| json!({ "type": t, "taken": num(a), "planned": num(p) })).collect::<Vec<_>>(),
+        "upcoming": upcoming,
+        "commits": commits,
+    }))
+}
+
+// --- routes ------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct OverrideBody {
+    records: Vec<TsRecord>,
+}
+
+#[derive(Deserialize)]
+struct NamesBody {
+    names: Vec<String>,
+}
+
+fn json_body(body: &Body) -> Value {
+    match body {
+        Body::Json(v) => v.clone(),
+        _ => Value::Null,
+    }
+}
+
+fn parse_override(body: &Body) -> R<Vec<TsRecord>> {
+    let b: OverrideBody = serde_json::from_value(json_body(body))
+        .map_err(|e| DashError::bad(e.to_string().chars().take(160).collect::<String>()))?;
+    if b.records.len() > 20 {
+        return Err(DashError::bad("records: at most 20"));
+    }
+    if b.records
+        .iter()
+        .any(|r| !(0.0..=24.0).contains(&r.man_hour) || (r.man_hour * 2.0).fract() != 0.0)
+    {
+        return Err(DashError::bad("manHour: 0–24 in 0.5 h steps"));
+    }
+    Ok(b.records)
+}
+
+/// `/dashboard/…` routes.
+pub async fn route(
+    core: &Core,
+    method: &str,
+    path: &str,
+    q: &str,
+    body: &Body,
+) -> Option<Response> {
+    let rest = path.strip_prefix("/dashboard/")?;
+    let query = crate::route::query(q);
+    let res: R<Response> = async {
+        let ok = || Response::json(200, json!({ "ok": true }));
+        match (method, rest) {
+            ("GET", "overview") => Ok(Response::json(200, overview(core).await?)),
+            ("GET", "timesheet") => {
+                let month = query.get("month").map(String::as_str).unwrap_or("");
+                Ok(Response::json(200, timesheet(core, month).await?.json))
+            }
+            // Every task, for the picker of a manual edit: loaded only when someone edits a day.
+            ("GET", "timesheet/tasks") => {
+                let b = board(core).await?.ok_or_else(|| DashError(404, no_mapping().into()))?;
+                let projects = load_projects(core, &b).await;
+                let tasks: Vec<TaskInfo> = task_infos(&b, &projects).into_values().collect();
+                let text = serde_json::value::to_raw_value(&tasks).map_err(|_| DashError(500, "internal".into()))?;
+                Ok(Response::text(200, text))
+            }
+            ("PUT", "timesheet/leave-names") => {
+                let b: NamesBody = serde_json::from_value(json_body(body))
+                    .map_err(|_| DashError::bad("names: list of text"))?;
+                if b.names.len() > 10 || b.names.iter().any(|n| n.encode_utf16().count() > 40) {
+                    return Err(DashError::bad("names: at most 10, 40 characters each"));
+                }
+                Ok(Response::json(
+                    200,
+                    json!({ "names": set_leave_names(core, b.names)? }),
+                ))
+            }
+            ("GET", "timesheet/export") => {
+                let month = query.get("month").map(String::as_str).unwrap_or("");
+                export(
+                    core,
+                    month,
+                    query.get("format").map(String::as_str) == Some("xlsx"),
+                )
+                .await
+            }
+            ("POST", "rescan") => {
+                scan(core, true).await?;
+                Ok(ok())
+            }
+            ("GET", "points") => {
+                let n = query.get("sprint").map(|s| s.trim()).unwrap_or("0");
+                let n = if n.is_empty() {
+                    0
+                } else {
+                    n.parse::<i64>().ok().filter(|n| n.abs() <= 52).unwrap_or(0)
+                };
+                Ok(Response::json(200, points(core, n).await?))
+            }
+            ("GET", "config") => Ok(Response::json(
+                200,
+                serde_json::to_value(config(core)).unwrap_or_default(),
+            )),
+            ("PUT", "config") => {
+                let c = PointsConfig::parse(&json_body(body)).map_err(DashError::bad)?;
+                core.db
+                    .put_setting(CONFIG_KEY, &serde_json::to_value(&c).unwrap_or_default())?;
+                Ok(Response::json(
+                    200,
+                    serde_json::to_value(c).unwrap_or_default(),
+                ))
+            }
+            _ => match rest.strip_prefix("timesheet/overrides/") {
+                Some(date) if method == "PUT" && !date.contains('/') => {
+                    let records = parse_override(body)?;
+                    set_override(core, date, Some(records))?;
+                    Ok(ok())
+                }
+                Some(date) if method == "DELETE" && !date.contains('/') => {
+                    set_override(core, date, None)?;
+                    Ok(ok())
+                }
+                _ => Ok(Response::error(404, "not_found")),
+            },
+        }
+    }
+    .await;
+    Some(res.unwrap_or_else(|e| {
+        let code = match e.0 {
+            400 => "bad_request",
+            404 => "not_found",
+            409 => "conflict",
+            _ => "internal",
+        };
+        Response::json(e.0, json!({ "error": code, "message": e.1 }))
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn transcripts_are_read_only_from_where_the_last_scan_stopped() {
+        use std::io::Write;
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!("../../migrations/0009_board_gen.sql").split("-- Claude").nth(1).map(|s| format!("-- Claude{s}")).unwrap().as_str()).unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("s.jsonl");
+        let line = |day: &str, text: &str| {
+            format!("{}\n", serde_json::json!({ "type": "user", "timestamp": format!("{day}T05:00:00Z"), "message": { "content": text } }))
+        };
+        std::fs::write(&file, line("2026-12-14", "fix it")).unwrap();
+        let days = |v: HashSet<String>| { let mut v: Vec<String> = v.into_iter().collect(); v.sort(); v };
+        assert_eq!(days(read_prompt_days(&db, &file).unwrap()), ["2026-12-14"]);
+        let read_to = || db.query_row("SELECT read_to FROM claude_prompt_days", [], |r| r.get::<_, i64>(0)).unwrap();
+        let first = read_to();
+        // Appended lines are read; a half-written last line waits for the next scan.
+        let mut f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
+        f.write_all(line("2026-12-16", "next").as_bytes()).unwrap();
+        f.write_all(br#"{"type":"user","timestamp":"2026-12-17T05:00"#).unwrap();
+        assert_eq!(days(read_prompt_days(&db, &file).unwrap()), ["2026-12-14", "2026-12-16"]);
+        assert!(read_to() > first && (read_to() as u64) < std::fs::metadata(&file).unwrap().len());
+        f.write_all(b"\"}\n").unwrap(); // not a person's prompt: no new day, but now fully read
+        read_prompt_days(&db, &file).unwrap();
+        assert_eq!(read_to() as u64, std::fs::metadata(&file).unwrap().len());
+        // A file that got shorter was replaced: read again from the start.
+        std::fs::write(&file, line("2026-12-01", "new")).unwrap();
+        assert_eq!(days(read_prompt_days(&db, &file).unwrap()), ["2026-12-01"]);
+    }
+
+    use super::*;
+
+    /// Logging known rows again must not touch the disk (it did, once per commit per scan).
+    #[test]
+    fn logging_known_activity_writes_nothing() {
+        let file = std::env::temp_dir().join(format!("devhub-activity-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let db = crate::db::Db::open(&file).unwrap();
+        let shas: Vec<String> = (0..500).map(|i| format!("{i:040}")).collect();
+        let rows = || shas.iter().map(|s| ("2026-12-23", "page-1", s.as_str()));
+        let c = db.conn();
+        log_all(&c, "commit", rows()).unwrap();
+        let wal = file.with_extension("db-wal");
+        let state = || (std::fs::metadata(&wal).unwrap().len(), std::fs::metadata(&wal).unwrap().modified().unwrap());
+        let before = state();
+        log_all(&c, "commit", rows()).unwrap();
+        assert_eq!(state(), before);
+        let n: i64 = c.query_row("SELECT count(*) FROM activity", [], |r| r.get(0)).unwrap();
+        assert_eq!(n, 500);
+        drop(c);
+        drop(db);
+        for ext in ["db", "db-wal", "db-shm"] {
+            let _ = std::fs::remove_file(file.with_extension(ext));
+        }
+    }
+
+    #[test]
+    fn sprints_from_notion() {
+        let sp = |title: &str, start: &str| Task {
+            id: title.into(),
+            url: String::new(),
+            title: title.into(),
+            last_edited: String::new(),
+            props: [(
+                "dates".to_string(),
+                PropValue::Date {
+                    date: Some(crate::notion::types::DateRange { start: start.into(), end: None }),
+                },
+            )]
+            .into_iter()
+            .collect(),
+        };
+        let list = [sp("Sprint 102", "2026-11-23"), sp("Sprint 103", "2026-12-07"), sp("Sprint 104", "2026-12-21"), sp("103", "x")];
+        let cfg = notion_sprints(list.iter(), PointsConfig::default(), "2026-12-18");
+        assert_eq!((cfg.sprint_anchor.as_str(), cfg.sprint_anchor_number, cfg.sprint_days), ("2026-12-07", 103, 14));
+        let s = sprint_of("2026-12-18", &cfg);
+        assert_eq!((s.number, s.start.as_str()), (103, "2026-12-07"));
+        assert_eq!(sprint_of("2026-12-05", &cfg).number, 102);
+        // Only one sprint known: its gap to the next one.
+        let cfg = notion_sprints(list[1..3].iter(), PointsConfig::default(), "2026-12-10");
+        assert_eq!((cfg.sprint_anchor_number, cfg.sprint_days), (103, 14));
+        // No dated sprint pages: the configured anchor stays.
+        let cfg = notion_sprints([].iter(), PointsConfig::default(), "2026-12-10");
+        assert_eq!(cfg, PointsConfig::default());
+    }
+
+    #[test]
+    fn months() {
+        assert_eq!(
+            month_range("2026-02").unwrap(),
+            ("2026-02-01".into(), "2026-02-28".into())
+        );
+        assert_eq!(month_range("2026-12").unwrap().1, "2026-12-31");
+        for bad in ["2026-13", "2026-00", "26-12", "2026-1", "2026/12", ""] {
+            assert!(month_range(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn override_validation() {
+        let rec = json!({ "date": "2026-12-01", "pageId": null, "taskId": "M", "projectName": "P", "projectCode": "C", "manHour": 8 });
+        assert!(parse_override(&Body::Json(json!({ "records": [rec] }))).is_ok());
+        let mut bad = rec.clone();
+        bad["manHour"] = json!(3.3);
+        assert!(parse_override(&Body::Json(json!({ "records": [bad] }))).is_err());
+        bad["manHour"] = json!(25);
+        assert!(parse_override(&Body::Json(json!({ "records": [bad] }))).is_err());
+        assert!(parse_override(&Body::Json(json!({ "records": vec![rec; 21] }))).is_err());
+        assert!(parse_override(&Body::None).is_err());
+    }
+}

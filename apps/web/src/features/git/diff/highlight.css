@@ -1,0 +1,25 @@
+.tk-kw {
+  color: var(--accent-text);
+}
+.tk-str {
+  color: var(--green);
+}
+.tk-num {
+  color: var(--yellow);
+}
+.tk-com {
+  color: var(--faint);
+  font-style: italic;
+}
+.tk-fn {
+  color: var(--blue);
+}
+.tk-ty {
+  color: var(--code-type);
+}
+.tk-del {
+  color: var(--red);
+}
+.tk-h {
+  font-weight: 600;
+}

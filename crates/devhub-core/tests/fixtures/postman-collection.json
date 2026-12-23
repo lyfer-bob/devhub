@@ -1,0 +1,150 @@
+{
+  "info": {
+    "_postman_id": "8f3c1a2b-0d4e-4f6a-9b7c-1e2d3f4a5b6c",
+    "name": "Customer Portal",
+    "description": "Exported from Postman",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "_exporter_id": "1234567"
+  },
+  "item": [
+    {
+      "name": "Auth",
+      "item": [
+        {
+          "name": "Login",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test(\"ok\", () => pm.response.to.have.status(200));",
+                  "pm.environment.set(\"accessToken\", pm.response.json().token);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "auth": { "type": "noauth" },
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"{{testUser}}\",\n  \"password\": \"{{testPassword}}\",\n  \"rememberMe\": true\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/auth/login",
+              "host": ["{{baseUrl}}"],
+              "path": ["auth", "login"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Refresh token",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                { "key": "grant_type", "value": "refresh_token", "type": "text" },
+                { "key": "refresh_token", "value": "{{refreshToken}}", "type": "text" },
+                { "key": "debug", "value": "1", "type": "text", "disabled": true }
+              ]
+            },
+            "url": {
+              "raw": "{{baseUrl}}/auth/refresh",
+              "host": ["{{baseUrl}}"],
+              "path": ["auth", "refresh"]
+            }
+          },
+          "response": []
+        }
+      ],
+      "auth": { "type": "noauth" }
+    },
+    {
+      "name": "Orders",
+      "item": [
+        {
+          "name": "List orders",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "X-Trace", "value": "devhub", "type": "text", "disabled": true }],
+            "url": {
+              "raw": "{{baseUrl}}/orders?status=paid&limit=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["orders"],
+              "query": [
+                { "key": "status", "value": "paid" },
+                { "key": "limit", "value": "20" },
+                { "key": "page", "value": "2", "disabled": true }
+              ]
+            }
+          },
+          "response": [{ "name": "200", "status": "OK", "code": 200, "body": "[]" }]
+        },
+        {
+          "name": "Upload receipt",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                { "key": "note", "value": "lunch", "type": "text" },
+                { "key": "file", "type": "file", "src": "/tmp/receipt.pdf" }
+              ]
+            },
+            "url": "{{baseUrl}}/orders/42/receipt"
+          },
+          "response": []
+        },
+        {
+          "name": "Update order",
+          "request": {
+            "auth": {
+              "type": "apikey",
+              "apikey": [
+                { "key": "value", "value": "{{apiKey}}", "type": "string" },
+                { "key": "key", "value": "X-API-Key", "type": "string" },
+                { "key": "in", "value": "header", "type": "string" }
+              ]
+            },
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "<order><id>42</id></order>",
+              "options": { "raw": { "language": "xml" } }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/orders/42",
+              "host": ["{{baseUrl}}"],
+              "path": ["orders", "42"]
+            },
+            "description": "Replace an order"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Health",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": { "raw": "{{baseUrl}}/health", "host": ["{{baseUrl}}"], "path": ["health"] }
+      },
+      "response": []
+    }
+  ],
+  "auth": {
+    "type": "bearer",
+    "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }]
+  },
+  "event": [{ "listen": "prerequest", "script": { "type": "text/javascript", "exec": [""] } }],
+  "variable": [{ "key": "apiVersion", "value": "v1", "type": "string" }]
+}

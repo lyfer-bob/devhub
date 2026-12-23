@@ -1,0 +1,70 @@
+# Desktop installers: macOS .dmg and Windows NSIS .exe, built on each OS (the Claude sidecar is a
+# Node single executable, which can't be cross-built). Unsigned (see apps/desktop/README.md).
+# Run manually (Actions → desktop → Run workflow) or push a version tag (vX.Y.Z).
+name: desktop
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+# Public repo: the job token can only read; no secrets are used anywhere.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      # A tag must match the version in every file and a dated changelog section.
+      - name: Release check
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: node scripts/check-release.mjs --tag "$GITHUB_REF_NAME"
+      - name: Build web app + Claude sidecar
+        run: pnpm --filter @devhub/desktop sidecar
+      - name: Rust unit tests (URL rules, download names, CSP + capabilities)
+        working-directory: apps/desktop/src-tauri
+        run: cargo test --lib
+      - name: Clippy
+        working-directory: apps/desktop/src-tauri
+        run: cargo clippy --lib -- -D warnings
+      - name: Build installers
+        working-directory: apps/desktop
+        env:
+          CI: 'true'
+        run: pnpm exec tauri build
+      - name: Smoke test (core ready, UI reached the core, clean exit)
+        shell: bash
+        working-directory: apps/desktop/src-tauri
+        env:
+          DEVHUB_EXIT_AFTER: '20'
+          DEVHUB_KEYCHAIN_SERVICE: dev.devhub.app.ci
+        run: |
+          export DEVHUB_DATA_DIR="$RUNNER_TEMP/devhub-data"
+          bin=../../../target/release/devhub; [ -f "$bin.exe" ] && bin="$bin.exe"
+          "$bin" > smoke.log 2>&1 || true
+          # Windows release builds have no console; the same lines go to desktop.log.
+          for f in "$HOME/Library/Logs/tech.devhub.app/desktop.log" "$LOCALAPPDATA/tech.devhub.app/logs/desktop.log"; do
+            [ -f "$f" ] && cat "$f" >> smoke.log
+          done
+          cat smoke.log
+          grep -q "core ready" smoke.log
+          grep -q "first IPC" smoke.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: devhub-${{ matrix.os }}
+          path: |
+            target/release/bundle/dmg/*.dmg
+            target/release/bundle/nsis/*.exe
