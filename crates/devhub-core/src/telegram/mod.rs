@@ -5,6 +5,8 @@
 
 pub mod api;
 pub mod bot;
+pub mod daily;
+pub mod summary;
 pub mod text;
 
 use std::sync::{Arc, Mutex};
@@ -34,11 +36,13 @@ pub struct TelegramOpts {
     pub base: String,
     /// Long-poll seconds (Telegram max 50). The fake answers on its own after a short wait.
     pub poll_timeout: u64,
+    /// How often the clock is looked at for the sprint summary.
+    pub tick: Duration,
 }
 
 impl Default for TelegramOpts {
     fn default() -> Self {
-        Self { base: "https://api.telegram.org".into(), poll_timeout: 50 }
+        Self { base: "https://api.telegram.org".into(), poll_timeout: 50, tick: Duration::from_secs(15) }
     }
 }
 
@@ -83,6 +87,8 @@ pub struct Telegram {
     running: tokio::sync::Mutex<Option<Running>>,
     client: Mutex<Option<Client>>,
     pub(crate) bot: Mutex<bot::BotState>,
+    clock: summary::State,
+    daily_ready: Mutex<Option<daily::Ready>>,
 }
 
 /// Outcome of one command, for the audit log.
@@ -110,6 +116,8 @@ impl Telegram {
             running: tokio::sync::Mutex::new(None),
             client: Mutex::new(None),
             bot: Mutex::new(bot::BotState::default()),
+            clock: summary::State::default(),
+            daily_ready: Mutex::new(None),
         }
     }
 
@@ -249,8 +257,9 @@ impl Telegram {
         let cancel = CancellationToken::new();
         Self::set_status(core, self, "starting", None);
         let poll = tokio::spawn(run(core.clone(), client, cancel.clone(), self.opts.poll_timeout));
+        let sum = tokio::spawn(summary::run(core.clone(), cancel.clone()));
         let follow = tokio::spawn(bot::follow_events(core.clone(), cancel.clone()));
-        *self.running.lock().await = Some(Running { cancel, tasks: vec![poll, follow] });
+        *self.running.lock().await = Some(Running { cancel, tasks: vec![poll, follow, sum] });
     }
 
     pub async fn stop(&self, core: &Core) {
@@ -382,7 +391,8 @@ impl Telegram {
             return;
         }
         let chat = m.pointer("/chat/id").and_then(Value::as_i64).unwrap_or(from_id);
-        let msg = bot::Incoming { chat_id: chat, text: text.clone() };
+        let sent = m["date"].as_i64().filter(|d| *d > 0);
+        let msg = bot::Incoming { chat_id: chat, text: text.clone(), sent };
         let outcome = match bot::handle(core, &msg).await {
             Ok(o) => o,
             Err(e) => {
@@ -587,6 +597,30 @@ pub async fn route(core: &Arc<Core>, method: &str, path: &str, q: &str, body: &B
                 ok(t.set_enabled(core, v["enabled"].as_bool().unwrap()).await)
             }
             _ => Response::error(400, "bad_request"),
+        },
+        ("GET", "/telegram/summary") => ok(summary::view(core).await),
+        ("PUT", "/telegram/summary") => match body {
+            Body::Json(v) => match summary::put(core, v).await {
+                Some(v) => ok(v),
+                None => Response::error(400, "bad_request"),
+            },
+            _ => Response::error(400, "bad_request"),
+        },
+        ("POST", "/telegram/summary/send") => match summary::send_now(core).await {
+            Ok(()) => ok(json!({ "ok": true })),
+            Err(e) => Response::json(502, json!({ "error": "not_sent", "message": redact_secrets(&e) })),
+        },
+        ("GET", "/telegram/daily") => ok(daily::view(core).await),
+        ("PUT", "/telegram/daily") => match body {
+            Body::Json(v) => match daily::put(core, v).await {
+                Some(v) => ok(v),
+                None => Response::error(400, "bad_request"),
+            },
+            _ => Response::error(400, "bad_request"),
+        },
+        ("POST", "/telegram/daily/send") => match daily::send_now(core).await {
+            Ok(()) => ok(json!({ "ok": true })),
+            Err(e) => Response::json(502, json!({ "error": "not_sent", "message": redact_secrets(&e) })),
         },
         ("DELETE", "/telegram/pairing") => ok(t.unpair(core)),
         ("GET", "/telegram/log") => {

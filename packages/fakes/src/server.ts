@@ -85,7 +85,11 @@ const server = createServer((req, res) => {
         if (path === '/_control/github/calls') return send(github.calls);
         // The phone side of the fake Telegram.
         if (path === '/_control/telegram/say') {
-          telegram.say(String(b.text), who(b.from));
+          telegram.say(String(b.text), who(b.from), Number(b.secondsAgo ?? 0));
+          return send({ ok: true });
+        }
+        if (path === '/_control/telegram/busy') {
+          telegram.busy();
           return send({ ok: true });
         }
         if (path === '/_control/telegram/tap') {

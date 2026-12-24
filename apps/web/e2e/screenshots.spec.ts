@@ -234,10 +234,33 @@ test('README screenshots', async ({ page, context, request }) => {
     await box.fill('plan');
     await box.press('Enter');
     await expect(page.getByTestId('todos')).toContainText('Write tests');
-    await box.fill('ask');
-    await box.press('Enter');
+    for (const text of ['edit app.ts limit = 5 => limit = 9', 'ask']) {
+      await box.fill(text);
+      await box.press('Enter');
+      if (text !== 'ask')
+        await expect(page.locator('.tools-h').last()).toContainText('Edited app.ts');
+    }
     await expect(page.getByText('Which base branch?').first()).toBeVisible();
+    // Tall enough for the folded tool calls above the question.
+    const size = page.viewportSize()!;
+    await page.setViewportSize({ ...size, height: size.height + 260 });
     await shot(page, 'claude');
+    await page.setViewportSize(size);
+  });
+
+  await test.step('say who the user is', async () => {
+    await open(page, '/dashboard');
+    // Each click is saved in the core before the next one, and before another page loads.
+    const saved = async (click: () => Promise<void>) => {
+      const done = page.waitForResponse((r) => r.url().endsWith('/api/settings') && r.ok());
+      await click();
+      await done;
+    };
+    await page.getByTestId('person-picker').click();
+    await saved(() => page.getByRole('menuitemradio', { name: 'Alex' }).click());
+    const me = page.getByTestId('ov-note').getByRole('button', { name: 'This is me' });
+    await saved(() => me.click());
+    await expect(me).toBeHidden();
   });
 
   for (const [path, name, ready] of [
@@ -253,6 +276,8 @@ test('README screenshots', async ({ page, context, request }) => {
     await test.step(name, async () => {
       await open(page, path);
       if (ready) await expect(page.getByTestId(ready).first()).toBeVisible();
+      if (name === 'telegram')
+        await expect(page.getByTestId('tg-daily-next')).toContainText('would go out');
       if (name === 'dashboard') await page.getByRole('radio', { name: 'Sprint points' }).click();
       await shot(page, name);
     });

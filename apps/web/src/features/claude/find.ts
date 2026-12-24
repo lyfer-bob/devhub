@@ -2,7 +2,8 @@
 // match can run across bold words, links and coloured code.
 
 /** Labels and buttons are not part of the conversation. */
-const SKIP = '.who, .thinking, .md-block-h, button:not(.md-file), textarea, input, select';
+const SKIP =
+  '.who, .thinking, .tools-h, .md-block-h, button:not(.md-file), textarea, input, select';
 const BLOCK = 'p, li, h1, h2, h3, h4, h5, h6, pre, td, th, summary, blockquote, div';
 
 /** The query as typed: any letter case, any run of spaces. Null when there is nothing to find. */
@@ -26,11 +27,16 @@ export interface Match {
 /** The matches of one block of text: `list[from]` up to, not including, `list[to]`. */
 interface Run {
   block: Element;
-  /** The card the block is folded in, if any. */
+  /** The innermost card or group the block is folded in, if any. */
   fold: HTMLDetailsElement | null;
   from: number;
   to: number;
 }
+
+const foldOf = (el: Element): HTMLDetailsElement | null =>
+  (el.closest('summary')?.parentElement!.parentElement ?? el).closest('details');
+/** Folded away: its card is closed, or a group around that. */
+const isHidden = (r: Run) => !!r.fold?.closest('details:not([open])');
 
 export interface Found {
   list: Match[];
@@ -75,8 +81,7 @@ export function findMatches(root: HTMLElement, query: string): Found {
       list.push({ node: nodes[i]!, start: m.index - before, endNode: nodes[j]!, end: end - at });
     }
     if (block && list.length > from) {
-      const fold = block.closest('summary') ? null : block.closest('details');
-      runs.push({ block, fold, from, to: list.length });
+      runs.push({ block, fold: foldOf(block), from, to: list.length });
     }
     nodes = [];
   };
@@ -107,7 +112,7 @@ const rectOf = (m: Match) => toRange(m).getBoundingClientRect();
 export function firstOnScreen({ list, runs }: Found, root: HTMLElement): number {
   const { top } = root.getBoundingClientRect();
   for (const r of runs) {
-    if (r.fold && !r.fold.open) continue;
+    if (isHidden(r)) continue;
     const b = r.block.getBoundingClientRect();
     if (!b.height || b.bottom <= top) continue;
     const i = b.top >= top ? r.from : firstWhere(r.from, r.to, (k) => rectOf(list[k]!).top >= top);
@@ -130,7 +135,7 @@ export function firstFrom({ list }: Found, at: Match): number {
 export function firstOpenFrom(found: Found, at: Match): number {
   const i = firstFrom(found, at);
   if (i < 0) return i;
-  const run = found.runs.find((r) => r.to > i && (!r.fold || r.fold.open));
+  const run = found.runs.find((r) => r.to > i && !isHidden(r));
   return run ? Math.max(run.from, i) : i;
 }
 
@@ -142,7 +147,7 @@ export function onScreen({ list, runs }: Found, root: HTMLElement, around = 200)
   const view = root.getBoundingClientRect();
   const out: Match[] = [];
   for (const r of runs) {
-    if (r.fold && !r.fold.open) continue;
+    if (isHidden(r)) continue;
     const b = r.block.getBoundingClientRect();
     if (!b.height || b.bottom < view.top - around || b.top > view.bottom + around) continue;
     // A block can be a long output that scrolls by itself.
@@ -155,11 +160,10 @@ export function onScreen({ list, runs }: Found, root: HTMLElement, around = 200)
   return out;
 }
 
-/** Opens a closed tool card around the match, then scrolls every box around it to show it. */
+/** Opens the closed tool card and group around the match, then scrolls every box around it to show it. */
 export function reveal(range: Range, root: HTMLElement) {
   const el = range.startContainer.parentElement;
-  const details = el?.closest('details');
-  if (details && !details.open && !el!.closest('summary')) details.open = true;
+  for (let d = el && foldOf(el); d; d = foldOf(d.parentElement!)) d.open = true;
   for (let box = el; box; box = box === root ? null : box.parentElement) {
     if (box.scrollHeight <= box.clientHeight && box.scrollWidth <= box.clientWidth) continue;
     const r = range.getBoundingClientRect();

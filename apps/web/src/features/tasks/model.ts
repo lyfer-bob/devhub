@@ -266,6 +266,12 @@ export function guessMapping(
   };
 }
 
+/** In a status only the lead may change (`DEVHUB_LOCKED_STATUSES`): shown, never edited here. */
+export function isLocked(board: TaskBoard, task: Task): boolean {
+  const v = task.props[board.mapping?.tasks.status ?? ''];
+  return !!v && 'option' in v && !!v.option && board.lockedOptionIds.includes(v.option.id);
+}
+
 /** Only links with https and a Notion host are opened. */
 export function safeNotionUrl(url: string): string | null {
   try {

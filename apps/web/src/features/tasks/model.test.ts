@@ -70,6 +70,7 @@ const board: TaskBoard = {
   ],
   projects: [{ id: 'p1', title: 'Portal' }],
   links: [],
+  lockedOptionIds: [],
   filter: null,
   related: [],
   relatedSchemas: {},

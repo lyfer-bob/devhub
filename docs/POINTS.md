@@ -41,7 +41,7 @@ full worth on the last one. Days still ahead give nothing yet. A past sprint sho
 | --- | --- |
 | Full working day (Mon–Fri) | **2** (`dayPoints`) |
 | Half-day leave | 1 |
-| Leave, company holiday, Break Down (BD) | 0 |
+| Leave, company holiday (from Notion, or `DEVHUB_HOLIDAYS` in the settings file), Break Down (BD) | 0 |
 | Sat / Sun | 0 |
 | Reported OT | hours ÷ 4, added on top |
 
@@ -137,7 +137,8 @@ Sprint points can each show another person). It is saved in the app (`personFilt
 - DevHub knows which person is the user from **This is me** (Overview), else from the leave names
   on the Timesheet page, else from the people in the Tasks filter. Until then it shows commits and
   hours for nobody.
-- The Timesheet page, its export and the Telegram bot are always the user's own.
+- The Timesheet page, its export and the Telegram bot (`/hours`, the summary it sends on the last
+  working day of a sprint) are always the user's own.
 
 ## Settings (`/dashboard/config`)
 

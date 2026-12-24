@@ -139,15 +139,21 @@ test('a git command gets an Undo button; a command DevHub cannot read asks outsi
   await expect(card).toContainText('git reset');
   await expect.poll(app).not.toContain('limit = 4');
 
-  const undo = card.getByRole('button', { name: '↶ Undo' });
+  // On the folded line, without opening it.
+  const group = page.getByTestId('tool-group').last();
+  const undo = group.locator('.tools-h').getByRole('button', { name: '↶ Undo' });
   await undo.click();
   const dlg = page.getByTestId('confirm');
-  await expect(dlg).toContainText('Undo the repo');
+  await expect(dlg).toContainText('git reset --hard HEAD~1');
+  await expect(group.locator('.tools-b')).toBeHidden();
   await dlg.getByRole('button', { name: 'Undo' }).click();
   await expect.poll(app).toContain('limit = 43');
   await expect(undo).toBeHidden();
 
   // Changed my mind: Redo puts back what the command did, and Undo comes back.
+  // Opened, the button is on the command itself.
+  await group.locator('.tools-h').click();
+  await expect(undo).toBeHidden();
   const redo = card.getByRole('button', { name: '↷ Redo' });
   await redo.click();
   await expect(dlg).toContainText('Redo');
@@ -457,6 +463,28 @@ test('the suggested next prompt is the placeholder and Tab takes it', async ({ p
   await expect(msgs).toContainText('Got it: run the tests');
 });
 
+test('the message box is white in the light theme and its text can be read', async ({ page }) => {
+  await openPage(page);
+  await openProject(page);
+  const box = page.locator('.composer-box');
+  const text = box.locator('textarea');
+  const look = (theme: string) =>
+    text.evaluate((el, v) => {
+      document.documentElement.setAttribute('data-theme', v);
+      return {
+        box: getComputedStyle(el.closest('.composer-box')!).backgroundColor,
+        text: getComputedStyle(el).color,
+        hint: getComputedStyle(el, '::placeholder').color,
+      };
+    }, theme);
+  expect(await look('light')).toEqual({
+    box: 'rgb(255, 255, 255)',
+    text: 'rgb(20, 22, 28)',
+    hint: 'rgb(101, 105, 114)',
+  });
+  expect((await look('dark')).box).toBe('rgb(23, 26, 34)');
+});
+
 test('answers are formatted, in both themes, and their links open', async ({ page }) => {
   await openPage(page);
   await openProject(page);
@@ -511,6 +539,78 @@ test('answers are formatted, in both themes, and their links open', async ({ pag
   ]);
   await answer.getByRole('button', { name: 'missing.ts' }).click();
   await expect(page.getByText('File not found: missing.ts')).toBeVisible();
+});
+
+test('tool calls in a row are one line that opens; what is open stays open', async ({ page }) => {
+  const tool = (id: string, name: string, input: object, more = {}) => ({
+    kind: 'tool',
+    id,
+    name,
+    input,
+    status: 'ok',
+    result: `result of ${id}`,
+    ...more,
+  });
+  const items = [
+    { kind: 'user', id: 'u1', text: 'Go' },
+    ...Array.from({ length: 250 }, (_, i) => tool(`b${i}`, 'Bash', { command: `echo ${i}` })),
+    { kind: 'assistant', id: 'a1', text: 'First part done' },
+    tool('e1', 'Edit', { file_path: '/x/mod.rs' }, { lines: [12, 17] }),
+    tool('e2', 'Edit', { file_path: '/x/mod.rs' }, { lines: [1, 0] }),
+    tool('b-bad', 'Bash', { command: 'false' }, { status: 'error' }),
+    tool('b-no', 'Bash', { command: 'rm -rf /' }, { status: 'denied' }),
+    { kind: 'assistant', id: 'a2', text: 'Second part done' },
+    tool('r1', 'Read', { file_path: '/x/<img src=x onerror=alert(1)>.png' }),
+  ];
+  await page.route(/\/claude\/projects\/\d+\/sessions$/, (r) =>
+    r.fulfill({
+      json: [{ id: 'tools', title: 'Many tools', lastModified: 1, customTitle: false }],
+    }),
+  );
+  await page.route(/\/claude\/projects\/\d+\/sessions\/[^/]+$/, (r) =>
+    r.fulfill({
+      json: {
+        items,
+        usage: { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, costUsd: null },
+      },
+    }),
+  );
+  await openPage(page);
+  await openProject(page);
+  await page.getByRole('listitem').filter({ hasText: 'Many tools' }).click();
+  const groups = page.getByTestId('tool-group');
+  // Folded calls take no room, so older rows are there without asking for them.
+  await expect(groups).toHaveCount(3);
+  await expect(groups.nth(0).locator('.tools-h')).toHaveText('Ran 250 commands');
+  await expect(page.getByText('Go', { exact: true })).toBeVisible();
+  const edits = groups.nth(1);
+  await expect(edits.locator('.tools-h')).toContainText('Edited mod.rs, ran a command');
+  for (const x of ['+13', '−17', '1 failed', '1 denied'])
+    await expect(edits.locator('.tools-h')).toContainText(x);
+  await expect(page.getByTestId('tool-card').filter({ visible: true })).toHaveCount(0);
+
+  // One click for the list, one for a card. Works with the keyboard too.
+  await edits.locator('.tools-h').click();
+  await expect(edits.getByTestId('tool-card').filter({ visible: true })).toHaveCount(4);
+  await expect(page.getByText('result of e1')).toBeHidden();
+  await edits.getByText('/x/mod.rs').first().click();
+  await expect(page.getByText('result of e1')).toBeVisible();
+  await edits.locator('.tools-h').focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByText('result of e1')).toBeHidden();
+  // A single call opens at once, and a file name is only text.
+  await groups.nth(2).locator('.tools-h').click();
+  await expect(page.getByText('result of r1')).toBeVisible();
+  await expect(page.locator('.msgs img')).toHaveCount(0);
+
+  // Find goes into a closed group and a closed card; the label of the group is not searched.
+  await page.keyboard.press('ControlOrMeta+f');
+  const input = page.getByRole('textbox', { name: 'Find in this session' });
+  await input.fill('result of b77');
+  await expect(page.getByTestId('find-count')).toHaveText('1/1');
+  await expect(page.getByText('result of b77')).toBeInViewport();
+  await input.fill('250 commands');
+  await expect(page.getByTestId('find-count')).toHaveText('No results');
 });
 
 test('find text in a session: count, next, previous, older rows, closed tool cards', async ({

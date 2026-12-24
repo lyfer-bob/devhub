@@ -6,6 +6,7 @@ import { ToConnections } from '../../pages/ToConnections';
 import { toast } from '../../stores/toast';
 import { errMsg } from '../claude/util';
 import { PairingCode } from './PairingCode';
+import { DailyReportCard, SprintSummaryCard } from './ReportCards';
 import { setTelegramState, useTelegram } from './queries';
 import './telegram.css';
 
@@ -278,6 +279,8 @@ export default function TelegramPage() {
       <div className="tg-grid">
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minWidth: 0 }}>
           <ConnectionCard s={s} />
+          <DailyReportCard paired={!!s.paired && s.enabled} />
+          <SprintSummaryCard paired={!!s.paired && s.enabled} />
           <Commands />
           <Log log={s.log} />
         </div>

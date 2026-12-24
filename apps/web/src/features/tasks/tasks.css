@@ -276,6 +276,26 @@ table.t tr.clickable {
   overflow-wrap: anywhere;
   padding: 0 6px;
 }
+.prop-lock {
+  display: contents;
+}
+.prop-copy {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  margin-left: auto;
+  border: 1px solid var(--border2);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--muted);
+  cursor: pointer;
+}
+.prop-copy:hover {
+  background: var(--panel2);
+  color: var(--text);
+}
 .prop-empty {
   color: var(--faint);
   padding: 0 6px;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fmtElapsed, questionSummary, modelView } from './util';
+import { fmtElapsed, questionSummary, modelView, sumUsage } from './util';
 
 it('fmtElapsed', () => {
   expect([-5, 8_900, 60_000, 478_000, 3_720_000].map(fmtElapsed)).toEqual([
@@ -9,6 +9,19 @@ it('fmtElapsed', () => {
     '7m 58s',
     '1h 02m',
   ]);
+});
+
+it('sumUsage adds tokens, but the cost of a run already covers the whole session', () => {
+  const u = (n: number, costUsd: number | null) => ({
+    inputTokens: n,
+    outputTokens: n,
+    cacheReadTokens: n,
+    costUsd,
+  });
+  expect(sumUsage(u(1, 2), u(3, 2.5))).toEqual(u(4, 2.5));
+  // Before the run's first reply its cost is still 0.
+  expect(sumUsage(u(1, 2), u(0, 0)).costUsd).toBe(2);
+  expect(sumUsage(u(1, null), u(0, null)).costUsd).toBeNull();
 });
 
 describe('questionSummary', () => {

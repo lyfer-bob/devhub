@@ -26,6 +26,9 @@ pub type TgResult<T> = Result<T, TgError>;
 /// One inline-keyboard button: (text, callback_data).
 pub type Keyboard = Vec<Vec<(String, String)>>;
 
+/// Longest wait (seconds) asked by Telegram that a message waits out.
+const RETRY_AFTER_MAX: u64 = 30;
+
 #[derive(Clone)]
 pub struct Client {
     http: reqwest::Client,
@@ -96,7 +99,13 @@ impl Client {
         if let Some(m) = markup(kb) {
             p["reply_markup"] = m;
         }
-        let r = self.call("sendMessage", p, Duration::from_secs(30)).await?;
+        let mut r = self.call("sendMessage", p.clone(), Duration::from_secs(30)).await;
+        // Too many messages at once: Telegram says how long to wait. An approval must not get lost.
+        if let Some(wait) = r.as_ref().err().and_then(|e| e.retry_after).filter(|s| *s <= RETRY_AFTER_MAX) {
+            tokio::time::sleep(Duration::from_secs(wait)).await;
+            r = self.call("sendMessage", p, Duration::from_secs(30)).await;
+        }
+        let r = r?;
         Ok(r["message_id"].as_i64().unwrap_or(0))
     }
 

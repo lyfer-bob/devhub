@@ -10,6 +10,7 @@ import {
   sortTasks,
   statusMeta,
   type SortKey,
+  isLocked,
 } from './model';
 import { editProp } from './queries';
 
@@ -34,7 +35,7 @@ function Card({
   return (
     <div
       className="kcard"
-      draggable
+      draggable={!isLocked(board, task)}
       role="button"
       tabIndex={0}
       data-testid="task-card"
@@ -98,7 +99,7 @@ export function BoardView({ board, tasks, onOpen }: ViewProps) {
             aria-label={c.name}
             data-testid={`col-${c.name}`}
             onDragOver={(e) => {
-              if (!meta || !c.id) return;
+              if (!meta || !c.id || board.lockedOptionIds.includes(c.id)) return;
               e.preventDefault();
               setOver(key);
             }}

@@ -410,3 +410,26 @@ async fn claudes_question_gets_one_button_per_option_on_the_phone() {
     assert_eq!(many["keyboard"][0][0]["text"], "Skip");
     t.core.claude.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn old_messages_change_nothing_and_a_busy_telegram_gets_the_message_later() {
+    let t = setup(true).await;
+    // Sent an hour ago, while the computer was off.
+    for text in ["/claude api-server delete the old files", "/resume abcdef12 go on", "/task DEV-141 done", "yes, do it"] {
+        let before = t.sent(OWNER).await.len();
+        t.fakes.control("telegram/say", json!({ "text": text, "secondsAgo": 3600 })).await;
+        let m = wait_for("refusal", || async { t.sent(OWNER).await.get(before).cloned() }).await;
+        assert!(self::text(&m).contains("Not done"), "{m}");
+    }
+    assert!(t.core.claude.list_runs().is_empty());
+    // Asking for something is fine however old it is.
+    t.fakes.control("telegram/say", json!({ "text": "/help", "secondsAgo": 3600 })).await;
+    t.last_to("help", |m| text(m).starts_with("DevHub commands")).await;
+
+    t.fakes.control("telegram/busy", json!({})).await;
+    let before = t.sent(OWNER).await.len();
+    t.say("/help").await;
+    let m = wait_for("second try", || async { t.sent(OWNER).await.get(before).cloned() }).await;
+    assert!(text(&m).starts_with("DevHub commands"));
+    t.core.telegram.stop(&t.core).await;
+}

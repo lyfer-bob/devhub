@@ -71,6 +71,8 @@ export const ChatItem = z.discriminatedUnion('kind', [
     status: ToolStatus,
     /** Tool output text, shortened. */
     result: z.string().optional(),
+    /** Lines an edit adds and removes. */
+    lines: z.tuple([z.number(), z.number()]).optional(),
   }),
   z.object({ kind: z.literal('notice'), id: z.string(), text: z.string(), error: z.boolean() }),
 ]);

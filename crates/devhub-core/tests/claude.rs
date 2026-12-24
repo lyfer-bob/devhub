@@ -318,7 +318,12 @@ async fn streams_text_into_one_row_and_records_the_session_cost() {
     let again = t.start(json!({ "projectId": pid, "prompt": "ต่อ", "sessionId": sid })).await;
     let (st, _) = call(&t.core, "POST", "/claude/runs", Some(json!({ "projectId": pid, "prompt": "x", "sessionId": sid }))).await;
     assert!(st == 409 || st == 201);
-    until(|| (t.last_run(&again)?["state"] == "idle").then_some(())).await;
+    let resumed = until(|| t.last_run(&again).filter(|r| r["state"] == "idle")).await;
+    // The resumed run reports the whole session; the first turn is not added a second time.
+    let whole = resumed["usage"]["costUsd"].as_f64().unwrap();
+    assert!(whole > h["usage"]["costUsd"].as_f64().unwrap());
+    let (_, h) = call(&t.core, "GET", &format!("/claude/projects/{pid}/sessions/{sid}"), None).await;
+    assert_eq!(h["usage"]["costUsd"].as_f64().unwrap(), whole);
     // A fork starts a new session.
     let forked = t.start(json!({ "projectId": pid, "prompt": "แยก", "sessionId": sid, "fork": true })).await;
     let f = until(|| t.last_run(&forked).filter(|r| r["state"] == "idle")).await;

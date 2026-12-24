@@ -75,3 +75,30 @@ export const TelegramState = z.object({
   log: z.array(TgLogEntry),
 });
 export type TelegramState = z.infer<typeof TelegramState>;
+
+/** The sprint summary the bot sends on the last working day of a sprint. */
+export const SprintSummary = z.object({
+  on: z.boolean(),
+  /** Local time, "HH:MM". */
+  time: z.string(),
+  /** The next one, whether it is on or not; null when no working day is left. */
+  next: z.object({ sprint: z.number(), date: z.string() }).nullable(),
+  /** Why the user's points cannot be worked out. */
+  problem: z.string().nullable(),
+});
+export type SprintSummary = z.infer<typeof SprintSummary>;
+
+/** The daily report the bot sends after each working day. */
+export const DailyReport = z.object({
+  on: z.boolean(),
+  time: z.string(),
+  /** Work hours: what was done outside them is reported only as overtime. */
+  from: z.string(),
+  to: z.string(),
+  /** Language of the report. */
+  lang: z.enum(['en', 'th']),
+  /** The next day it goes out, whether it is on or not. */
+  next: z.string().nullable(),
+  problem: z.string().nullable(),
+});
+export type DailyReport = z.infer<typeof DailyReport>;

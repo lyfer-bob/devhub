@@ -612,25 +612,15 @@ async fn do_scan(core: &Core) -> R<()> {
             .find_map(|m| id_of.get(&m[1]).cloned())
     };
 
-    // Folders: Claude projects + Git viewer repos.
     let projects: Vec<Value> = crate::claude::Claude::projects(core)
         .map(|l| l.iter().map(crate::claude::Project::json).collect())
         .unwrap_or_default();
-    let mut folders: IndexMap<String, ()> = IndexMap::new();
-    for p in &projects {
-        if let Some(path) = p["path"].as_str() {
-            folders.insert(path.to_string(), ());
-        }
-    }
-    for r in crate::git::Registry::list(&core.db).unwrap_or_default() {
-        folders.insert(r.path, ());
-    }
     let since = dates::plus_ms(now_local().timestamp(), -120 * 86_400_000);
     let since_iso = since.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     // Only the user's own commits: author name (git user.name) or email (user.email) must match.
     let mut found: HashSet<(String, String, String)> = HashSet::new(); // (date, page id, sha)
-    for dir in folders.keys() {
-        let p = std::path::Path::new(dir);
+    for dir in folders(core) {
+        let p = std::path::Path::new(&dir);
         if !p.join(".git").exists() {
             continue;
         }
@@ -985,6 +975,11 @@ async fn notion_days(core: &Core, b: &Board, who: &Who) -> NotionDays {
             }
         }
     }
+    // The user's own list (`DEVHUB_HOLIDAYS`), for days Notion does not have yet.
+    let own = core.db.setting(crate::envfile::HOLIDAYS_KEY).ok().flatten();
+    for (day, name) in own.as_ref().and_then(Value::as_object).into_iter().flatten() {
+        out.holiday.entry(day.clone()).or_insert_with(|| name.as_str().unwrap_or_default().into());
+    }
     if let Some(ds) = &m.ot {
         let schema = core
             .notion
@@ -1013,11 +1008,15 @@ async fn notion_days(core: &Core, b: &Board, who: &Who) -> NotionDays {
                 Some(PropValue::Relation { ids }) => ids.first().cloned(),
                 _ => None,
             };
+            let named = match people.and_then(|x| p.props.get(&x.id)) {
+                Some(PropValue::People { people }) if !people.is_empty() => Some(people.iter().any(|u| who.ids.contains(&u.id))),
+                _ => None,
+            };
             // Another person's OT: rows with their name, or on a task of theirs.
             if !who.own {
-                let theirs = match people.and_then(|x| p.props.get(&x.id)) {
-                    Some(PropValue::People { people }) if !people.is_empty() => people.iter().any(|u| who.ids.contains(&u.id)),
-                    _ => page_id.as_deref().is_some_and(|id| who.has(id)),
+                let theirs = match named {
+                    Some(yes) => yes,
+                    None => page_id.as_deref().is_some_and(|id| who.has(id)),
                 };
                 if !theirs {
                     continue;
@@ -1030,14 +1029,12 @@ async fn notion_days(core: &Core, b: &Board, who: &Who) -> NotionDays {
                 .take(1)
             {
                 if h.is_finite() && h > 0.0 {
-                    let prev = out.ot.get(&day).map(|o| o.hours).unwrap_or(0.0);
-                    out.ot.insert(
-                        day,
-                        Ot {
-                            hours: prev + h,
-                            page_id: page_id.clone(),
-                        },
-                    );
+                    let o = out.ot.entry(day).or_default();
+                    o.hours += h;
+                    o.page_id = page_id.clone();
+                    if let (Some(id), true) = (&page_id, named != Some(false)) {
+                        o.tasks.push((id.clone(), h));
+                    }
                 }
             }
         }
@@ -1524,6 +1521,302 @@ fn first_day_is_break_down(days: &mut [TsDay], cfg: &PointsConfig) {
     }
 }
 
+/// The user as a person to pick: what the Telegram bot sends is theirs, never anybody else's.
+async fn only_me(core: &Core) -> Result<Pick, String> {
+    let b = board(core).await.map_err(|e| e.1)?.ok_or_else(|| no_mapping().to_string())?;
+    Ok(if b.mapping.tasks.assignee.is_none() {
+        Pick::Unset // nobody is assigned to anything: all of it is the user's
+    } else {
+        let mut me = named_as_me(core, &b);
+        if me.is_empty() {
+            me = my_notion_ids(core, &b);
+        }
+        match (me.len(), me.into_iter().next()) {
+            (1, Some(id)) => Pick::Person(id),
+            _ => {
+                return Err(crate::i18n::t(
+                    "DevHub does not know which person you are: pick yourself at the top of the Dashboard and press This is me",
+                    "DevHub ยังไม่รู้ว่าคุณคือคนไหน: เลือกชื่อตัวเองที่แถบบนของหน้า Dashboard แล้วกด นี่คือฉัน",
+                )
+                .into())
+            }
+        }
+    })
+}
+
+pub(crate) async fn my_points(core: &Core, offset: i64) -> Result<Value, String> {
+    let me = only_me(core).await?;
+    points(core, offset, &me).await.map_err(|e| e.1)
+}
+
+/// Mon-Fri without leave or holidays (Break Down days are work).
+fn works(x: &TsDay) -> bool {
+    (1..=5).contains(&x.dow) && matches!(x.kind, "work" | "empty" | "future" | "half" | "bd")
+}
+
+/// The days the user works.
+pub(crate) async fn my_work_days(core: &Core, from: &str, to: &str) -> Result<Vec<String>, String> {
+    let me = only_me(core).await?;
+    let d = days(core, from, to, &me).await.map_err(|e| e.1)?;
+    Ok(d.days.into_iter().filter(works).map(|x| x.date).collect())
+}
+
+/// A task the user wrote code for on a day.
+pub(crate) struct Worked {
+    pub page_id: String,
+    pub task_id: String,
+    pub title: String,
+    pub status: String,
+    pub status_changed: bool,
+    /// Subject and body of each commit with code in it, oldest first.
+    pub commits: Vec<String>,
+    /// Code files Claude edited for the user.
+    pub files: Vec<String>,
+    /// Reported overtime: the day and the hours.
+    pub ot: Option<(String, f64)>,
+}
+
+/// Overtime that a report already named: (day, task page), and when it was written (Unix seconds).
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub(crate) struct Told {
+    pub at: i64,
+    pub ot: Vec<(String, String)>,
+}
+
+/// A commit with code in it, or one edit of a code file in a Claude session.
+struct Coded {
+    at: Timestamp,
+    commit: Option<String>,
+    file: Option<String>,
+}
+
+/// Documents, not code: a day of only these is no coding.
+fn is_doc(path: &str) -> bool {
+    let path = path.to_lowercase();
+    let (dirs, name) = path.rsplit_once('/').unwrap_or(("", &path));
+    if dirs.split('/').any(|d| matches!(d, "doc" | "docs")) {
+        return true;
+    }
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    match ext {
+        "" => matches!(stem, "readme" | "license" | "changelog" | "notice" | "authors"),
+        // Build and package files that happen to be text.
+        "txt" => !(stem == "cmakelists" || stem.contains("requirements")),
+        _ => matches!(ext, "md" | "mdx" | "markdown" | "rst" | "adoc" | "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "csv" | "log"),
+    }
+}
+
+/// The coding on `keys` (day, task): commits from git, edits from the session transcripts.
+async fn coded(core: &Core, keys: &HashSet<(String, String)>) -> Result<HashMap<(String, String), Vec<Coded>>, String> {
+    let from = keys.iter().map(|k| k.0.as_str()).min().unwrap_or("9999").to_string();
+    let rows: Vec<(String, String, String, String)> = {
+        let c = core.db.conn();
+        let read = || -> rusqlite::Result<Vec<_>> {
+            c.prepare("SELECT date, page_id, kind, ref FROM activity WHERE date >= ?1 AND kind IN ('commit', 'session')")?
+                .query_map([&from], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect()
+        };
+        read().map_err(|e| e.to_string())?
+    };
+    let rows: Vec<_> = rows.into_iter().filter(|r| keys.contains(&(r.0.clone(), r.1.clone()))).collect();
+    let refs = |kind: &str| rows.iter().filter(|r| r.2 == kind).map(|r| r.3.clone()).collect::<HashSet<String>>();
+    let commits = code_commits(core, &refs("commit")).await;
+    let sids = refs("session");
+    let paths: Vec<String> = crate::claude::Claude::projects(core).unwrap_or_default().into_iter().map(|p| p.path).collect();
+    // Transcripts can be large.
+    let edits = tokio::task::spawn_blocking(move || edits_of(&paths, &sids)).await.unwrap_or_default();
+    let mut out: HashMap<(String, String), Vec<Coded>> = HashMap::new();
+    for (date, page, kind, r) in rows {
+        let list = out.entry((date.clone(), page)).or_default();
+        if kind == "commit" {
+            list.extend(commits.get(&r).map(|(at, text)| Coded { at: *at, commit: Some(text.clone()), file: None }));
+        } else {
+            let day = edits.get(&r).into_iter().flatten().filter(|e| dates::day_of(e.0) == date);
+            list.extend(day.map(|(at, f)| Coded { at: *at, commit: None, file: Some(f.clone()) }));
+        }
+    }
+    out.values_mut().for_each(|l| l.sort_by_key(|c| c.at));
+    Ok(out)
+}
+
+/// Author time and message of the commits that change code, from whichever known repos have them.
+async fn code_commits(core: &Core, shas: &HashSet<String>) -> HashMap<String, (Timestamp, String)> {
+    let mut out = HashMap::new();
+    let list: Vec<&str> = shas.iter().map(String::as_str).collect();
+    for dir in folders(core) {
+        let p = std::path::Path::new(&dir);
+        if !p.join(".git").exists() {
+            continue;
+        }
+        for some in list.chunks(200) {
+            let mut args = vec!["log", "--no-walk", "--ignore-missing", "--name-only", "--format=%x1e%H%x1f%aI%x1f%s%n%b%x1f"];
+            args.extend(some);
+            args.push("--");
+            let Ok(text) = crate::git::exec::run(p, &args).await else { continue };
+            for c in text.split('\u{1e}') {
+                let f: Vec<&str> = c.split('\u{1f}').collect();
+                let [sha, at, msg, files] = f[..] else { continue };
+                let code = files.lines().any(|l| !l.trim().is_empty() && !is_doc(l));
+                if let (true, true, Some(t)) = (code, shas.contains(sha), dates::parse_instant(at)) {
+                    out.insert(sha.to_string(), (t, crate::api::model::js_take(msg.trim(), 600)));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Per session: when Claude edited which code file of the project.
+fn edits_of(projects: &[String], sids: &HashSet<String>) -> HashMap<String, Vec<(Timestamp, String)>> {
+    use crate::claude::files;
+    let Some(config) = files::config_dir() else { return HashMap::new() };
+    let read = |sid: &String| {
+        projects.iter().find_map(|p| {
+            let mut list = files::session_files(&config, p, sid).into_iter();
+            let mut paths = vec![list.next()?];
+            // What its subagents did is in files next to it.
+            for dir in list {
+                let subs = std::fs::read_dir(dir.join("subagents")).into_iter().flatten().flatten().map(|f| f.path());
+                paths.extend(subs.filter(|f| f.extension().is_some_and(|x| x == "jsonl")));
+            }
+            let text = |f: &std::path::PathBuf| Some(String::from_utf8_lossy(&std::fs::read(f).ok()?).into_owned());
+            let edits = paths.iter().filter_map(text).flat_map(|t| files::edits(&t, p)).filter(|e| !is_doc(&e.1));
+            Some((sid.clone(), edits.collect()))
+        })
+    };
+    sids.iter().filter_map(read).collect()
+}
+
+/// What to report for `date`: the user's tasks they wrote code for in the work hours of that day
+/// (`hours`, "HH:MM" from and to), and the ones reported as overtime since the working day before.
+/// Left out: work in the evening or on a day off that no overtime names, tasks that only got a new
+/// status or a document, and tasks in a status only the lead sets. `evening`: the report goes out
+/// after work, so overtime of `date` itself is in it too; else it comes with the next one.
+/// `told`: the overtime of the last report and when it was written; what was coded on it by then is
+/// not reported again on a later day.
+pub(crate) async fn my_day(core: &Core, date: &str, hours: (&str, &str), evening: bool, told: &Told) -> Result<Vec<Worked>, String> {
+    let me = only_me(core).await?;
+    let start = dates::parse_day(date).map(|d| dates::plus_days(d, -21).to_string()).unwrap_or_default();
+    let d = days(core, &start, date, &me).await.map_err(|e| e.1)?;
+    let work: HashSet<&str> = d.days.iter().filter(|x| works(x)).map(|x| x.date.as_str()).collect();
+    let working = work.contains(date);
+    let before = work.iter().filter(|x| **x < date).max().copied().unwrap_or(&start);
+
+    // Overtime: rows of the Notion database, and hours typed on a day off.
+    let mut ot: std::collections::BTreeMap<(String, String), f64> = Default::default();
+    for x in d.days.iter().filter(|x| x.date.as_str() >= before && (x.date != date || evening || !working)) {
+        let rows: Vec<(String, f64)> = if x.overridden && x.kind == "ot" {
+            x.records.iter().filter_map(|r| Some((r.page_id.clone()?, r.man_hour))).collect()
+        } else {
+            d.notion.ot.get(&x.date).map(|o| o.tasks.clone()).unwrap_or_default()
+        };
+        for (page, h) in rows.into_iter().filter(|r| r.1 > 0.0) {
+            *ot.entry((x.date.clone(), page)).or_default() += h;
+        }
+    }
+
+    let locked = crate::notion::lock::names(core);
+    let status = |page: &str| {
+        let t = d.board.tasks.iter().find(|t| t.id == page)?;
+        Some(option_of(t, d.board.mapping.tasks.status.as_ref()).map(|o| o.1).unwrap_or_default())
+    };
+    let mut keys: HashSet<(String, String)> = ot.keys().cloned().collect();
+    if working {
+        keys.extend(d.tasks.keys().map(|p| (date.to_string(), p.clone())));
+    }
+    let coded = coded(core, &keys).await?;
+    let changed: HashSet<String> = {
+        let c = core.db.conn();
+        let read = || -> rusqlite::Result<HashSet<String>> {
+            c.prepare("SELECT page_id FROM activity WHERE date = ?1 AND kind = 'status'")?.query_map([date], |r| r.get(0))?.collect()
+        };
+        read().map_err(|e| e.to_string())?
+    };
+    let worked = |page: &str, list: Vec<&Coded>, ot: Option<(String, f64)>| {
+        let info = d.tasks.get(page)?;
+        let status = status(page)?;
+        if list.is_empty() || crate::notion::lock::is_locked(&locked, &status) {
+            return None;
+        }
+        let mut commits: Vec<String> = list.iter().filter_map(|c| c.commit.clone()).collect();
+        commits.drain(..commits.len().saturating_sub(20));
+        let files: indexmap::IndexSet<String> = list.iter().filter_map(|c| c.file.clone()).collect();
+        Some(Worked {
+            page_id: page.into(),
+            task_id: info.task_id.clone(),
+            title: info.title.clone(),
+            status,
+            status_changed: ot.is_none() && changed.contains(page),
+            commits,
+            files: files.into_iter().take(30).collect(),
+            ot,
+        })
+    };
+    let in_hours = |c: &&Coded| (hours.0..=hours.1).contains(&dates::hm_of(c.at).as_str());
+
+    let mut out: Vec<(Timestamp, Worked)> = vec![];
+    if working {
+        for ((_, page), list) in coded.iter().filter(|(k, _)| k.0 == date) {
+            let list: Vec<&Coded> = list.iter().filter(in_hours).collect();
+            let first = list.first().map(|c| c.at);
+            out.extend(first.zip(worked(page, list, None)));
+        }
+    }
+    out.sort_by_key(|x| x.0);
+    let mut out: Vec<Worked> = out.into_iter().map(|x| x.1).collect();
+    for ((day, page), h) in ot {
+        let off = !work.contains(day.as_str());
+        let key = (day.clone(), page);
+        let known = key.0.as_str() < date && told.ot.contains(&key);
+        let new = |c: &&Coded| !known || c.at.as_second() > told.at;
+        let list = coded.get(&key).into_iter().flatten().filter(|c| (off || !in_hours(c)) && new(c)).collect();
+        out.extend(worked(&key.1, list, Some((day, h))));
+    }
+    Ok(out)
+}
+
+/// Folders DevHub knows: Claude projects + Git viewer repos.
+pub(crate) fn folders(core: &Core) -> Vec<String> {
+    let mut out: IndexMap<String, ()> = IndexMap::new();
+    for p in crate::claude::Claude::projects(core).unwrap_or_default() {
+        out.insert(p.path, ());
+    }
+    for r in crate::git::Registry::list(&core.db).unwrap_or_default() {
+        out.insert(r.path, ());
+    }
+    out.into_keys().collect()
+}
+
+/// Plain text to pass on to the user's lead, e.g. "Sprint 101 (total 18 points)" + one line per task.
+fn points_summary(sprint: i64, who: Option<&str>, total: f64, tasks: &[Value], breakdown: &[Value]) -> String {
+    let jn = crate::export::js_num;
+    let id = |t: &Value| {
+        let s = |k: &str| t[k].as_str().unwrap_or("").to_string();
+        Some(s("taskId")).filter(|x| !x.is_empty()).unwrap_or_else(|| s("title"))
+    };
+    let who = who.map(|n| format!(" · {n}")).unwrap_or_default();
+    let mut out = vec![
+        crate::tr!("Sprint {sprint}{who} (total {} points)", "Sprint {sprint}{who} (รวม {} point)", jn(total)),
+        String::new(),
+    ];
+    for t in tasks {
+        out.push(format!("{}  {}  {}", id(t), jn(t["points"].as_f64().unwrap_or(0.0)), crate::i18n::t("points", "point")));
+    }
+    // Break Down days earn no points; say what was done on them anyway.
+    if !breakdown.is_empty() {
+        out.push(String::new());
+        out.push(crate::i18n::t("Break Down days (no points):", "วัน Break Down (ไม่นับ point):").into());
+    }
+    for d in breakdown {
+        let day = d["date"].as_str().and_then(parse_day).map(|x| x.strftime("%d/%m").to_string()).unwrap_or_default();
+        let done: Vec<String> = d["tasks"].as_array().into_iter().flatten().map(id).collect();
+        let done = if done.is_empty() { crate::i18n::t("no tasks", "ไม่มี task").to_string() } else { done.join(", ") };
+        out.push(format!("{day}: {done}"));
+    }
+    out.join("\n")
+}
+
 async fn points(core: &Core, offset: i64, pick: &Pick) -> R<Value> {
     let (cfg, from_notion) = sprint_config(core).await?;
     let today = crate::local_today();
@@ -1823,9 +2116,22 @@ async fn points(core: &Core, offset: i64, pick: &Pick) -> R<Value> {
         let label = day.records.first().map_or("Break Down".into(), |r| r.title.clone());
         breakdown.push(json!({ "date": day.date, "label": label, "tasks": worked }));
     }
+    // The last day of the sprint this person works (Mon-Fri, no leave, no holiday).
+    let last_work_day = d
+        .days
+        .iter()
+        .rev()
+        .filter(|x| x.date >= target.start && x.date <= target.end && (1..=5).contains(&x.dow))
+        .find(|x| matches!(x.kind, "work" | "empty" | "future" | "half"))
+        .map(|x| x.date.clone());
+    // Someone else's points say whose they are.
+    let who = d.who.person.as_ref().filter(|p| !d.who.own && !p.name.is_empty()).map(|p| p.name.as_str());
+    let summary = points_summary(target.number, who, total_of(target.number), &tasks, &breakdown);
     Ok(json!({
         "sprint": target,
         "isCurrent": target.number == cur.number,
+        "lastWorkDay": last_work_day,
+        "summary": summary,
         "tasks": tasks,
         "breakdown": breakdown,
         "total": num(total_of(target.number)),
@@ -2160,6 +2466,15 @@ pub async fn route(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn documents_are_no_code() {
+        for p in ["README.md", "docs/demo.html", "a/Docs/x.ts", "notes.txt", "LICENSE", "plan.PDF"] {
+            assert!(super::is_doc(p), "{p}");
+        }
+        for p in ["src/main.rs", "app.ts", "package.json", "Makefile", "requirements.txt", "CMakeLists.txt", "assets/logo.png", "docsite/a.ts"] {
+            assert!(!super::is_doc(p), "{p}");
+        }
+    }
+    #[test]
     fn transcripts_are_read_only_from_where_the_last_scan_stopped() {
         use std::io::Write;
         let db = rusqlite::Connection::open_in_memory().unwrap();
@@ -2242,6 +2557,21 @@ mod tests {
         // No dated sprint pages: the configured anchor stays.
         let cfg = notion_sprints([].iter(), PointsConfig::default(), "2026-12-10");
         assert_eq!(cfg, PointsConfig::default());
+    }
+
+    #[test]
+    fn summary_for_the_lead() {
+        let tasks = [json!({ "taskId": "DEV-1", "title": "A", "points": 1.5 }), json!({ "taskId": "", "title": "B", "points": 2 })];
+        let bd = [
+            json!({ "date": "2026-12-08", "tasks": [{ "taskId": "DEV-1", "title": "A" }] }),
+            json!({ "date": "2026-12-15", "tasks": [] }),
+        ];
+        assert_eq!(
+            points_summary(103, None, 3.5, &tasks, &bd),
+            "Sprint 103 (total 3.5 points)\n\nDEV-1  1.5  points\nB  2  points\n\nBreak Down days (no points):\n08/12: DEV-1\n15/12: no tasks"
+        );
+        // Someone else's says whose it is; no Break Down day, no such part.
+        assert_eq!(points_summary(103, Some("Sam"), 0.0, &[], &[]), "Sprint 103 · Sam (total 0 points)\n");
     }
 
     #[test]

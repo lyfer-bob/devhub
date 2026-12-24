@@ -17,6 +17,6 @@ Only the latest release (and `main`) gets security fixes.
   never in files, the database, logs or the UI. The optional `.env` settings file refuses them.
 - The app opens no listening port: the UI talks to the core over Tauri IPC only.
 - Claude runs with deny rules that read the real shell commands, and git commands that change a
-  repo get an undo point first.
+  repo get an undo point first. Notion tasks in a status you lock are never changed.
 
 The full checklist, with the tests behind each item, is in [docs/SECURITY.md](docs/SECURITY.md).

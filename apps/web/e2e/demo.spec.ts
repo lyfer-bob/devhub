@@ -87,3 +87,15 @@ test('the person filter changes every page, or only one', async ({ page }) => {
   await page.locator('#nav [data-p=git]').click();
   await expect(page.locator('#personBtn')).toHaveCount(0);
 });
+
+test("a task in the lead's status is read-only", async ({ page }) => {
+  await page.getByText('Tasks', { exact: true }).first().click();
+  const col = page.locator('.col[data-s=done] .kcard').first();
+  await expect(col).toHaveAttribute('draggable', 'false');
+  await col.click();
+  await expect(page.locator('.drawer')).toContainText('Only your lead changes tasks');
+  await expect(page.locator('.drawer #startBtn, .drawer input')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.locator('.col[data-s=prog] .kcard').first().click();
+  await expect(page.locator('#startBtn')).toBeVisible();
+});

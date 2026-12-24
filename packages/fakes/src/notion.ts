@@ -475,6 +475,17 @@ export function createFakeNotion(
           return json(200, p);
         }
       }
+      // Every block is on the first task ("Refactor auth middleware").
+      if ((m = path.match(/^blocks\/([^/]+)$/)) && method === 'GET') {
+        if (!Object.values(FAKE_IMAGE_BLOCKS).includes(m[1]! as never))
+          return err(404, 'object_not_found', 'Could not find block.');
+        return json(200, {
+          object: 'block',
+          id: m[1],
+          type: 'image',
+          parent: { type: 'page_id', page_id: t1.id },
+        });
+      }
       if (method === 'POST' && path === 'pages') {
         const dsId = body.parent?.data_source_id as string | undefined;
         if (!dsId || !sources[dsId]) return err(404, 'object_not_found', 'Could not find parent.');

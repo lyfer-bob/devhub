@@ -40,27 +40,6 @@ export default function DashboardPage() {
 
 // --- Points ------------------------------------------------------------------------------
 
-/** Plain-text summary to copy, e.g. "Sprint 101 (total 18 points)" + one line per task. */
-export function pointsSummary(p: PointsResponse): string {
-  const lines = p.tasks.map((x) => `${x.taskId || x.title}  ${x.points}  ${t('points', 'point')}`);
-  // Break Down days earn no points; say what was done on them anyway.
-  const bd = p.breakdown.map((d) => {
-    const [, m, day] = d.date.split('-');
-    const done = d.tasks.map((x) => x.taskId || x.title).join(', ') || t('no tasks', 'ไม่มี task');
-    return `${day}/${m}: ${done}`;
-  });
-  const bdPart = bd.length
-    ? ['', t('Break Down days (no points):', 'วัน Break Down (ไม่นับ point):'), ...bd]
-    : [];
-  // Someone else's points say whose they are.
-  const who = p.person?.name && !p.own ? ` · ${p.person.name}` : '';
-  const head = t(
-    `Sprint ${p.sprint.number}${who} (total ${p.total} points)`,
-    `Sprint ${p.sprint.number}${who} (รวม ${p.total} point)`,
-  );
-  return [head, '', ...lines, ...bdPart].join('\n');
-}
-
 async function copySummary(text: string) {
   try {
     await navigator.clipboard.writeText(text);
@@ -312,12 +291,12 @@ function PointsView() {
             variant="ghost"
             style={{ marginLeft: 'auto' }}
             disabled={!p.tasks.length}
-            onClick={() => void copySummary(pointsSummary(p))}
+            onClick={() => void copySummary(p.summary)}
           >
             Copy
           </Button>
         </div>
-        <pre className="card-b mono pts-summary">{pointsSummary(p)}</pre>
+        <pre className="card-b mono pts-summary">{p.summary}</pre>
       </div>
     </div>
   );

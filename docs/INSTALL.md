@@ -120,7 +120,7 @@ Google sign-in needs an OAuth **client ID** of type _Desktop app_ (free):
 ### Optional settings file
 
 Plain settings — sprint length, which statuses count for points, leave names, "Break Down"
-keywords — can go in a `.env` file in the data folder (see
+keywords, company holidays, statuses only your lead may change — can go in a `.env` file in the data folder (see
 [At a glance](#at-a-glance)). Copy [`.env.example`](../.env.example), keep only the lines you need,
 then press **Reload** on **Connections → Settings file (.env)**. Never put tokens in it: DevHub
 refuses anything that looks like a secret.

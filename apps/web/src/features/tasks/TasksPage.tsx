@@ -185,7 +185,8 @@ export default function TasksPage() {
           replaced={person === undefined ? null : (assignee ?? null)}
         />
       )}
-      {ready && b?.error && <div className="banner tasks-error">{b.error}</div>}
+      {/* The error is of the last sync: not while the next one is trying again. */}
+      {ready && b?.error && !b.syncing && <div className="banner tasks-error">{b.error}</div>}
       {ready && adding && <NewTask statusId={firstStatus} onDone={() => setAdding(false)} />}
       {body}
       {b?.mapping && <TaskDrawer board={b} taskId={open} onClose={() => setOpen(null)} />}

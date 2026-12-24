@@ -41,7 +41,7 @@ fn repo_with_commits(root: &Path) -> String {
     git(&dir, &["config", "user.email", "dev@example.com"], None);
     git(&dir, &["config", "user.name", "Dev"], None);
     git(&dir, &["config", "commit.gpgsign", "false"], None);
-    std::fs::write(dir.join("a.txt"), "0").unwrap();
+    std::fs::write(dir.join("a.ts"), "0").unwrap();
     git(&dir, &["add", "."], None);
     git(
         &dir,
@@ -61,11 +61,11 @@ fn repo_with_commits(root: &Path) -> String {
     .iter()
     .enumerate()
     {
-        std::fs::write(dir.join("a.txt"), (i + 1).to_string()).unwrap();
+        std::fs::write(dir.join("a.ts"), (i + 1).to_string()).unwrap();
         git(&dir, &["commit", "-qam", &format!("work {i}")], Some(d));
     }
     // Someone else's commits on the branch are not mine.
-    std::fs::write(dir.join("a.txt"), "x").unwrap();
+    std::fs::write(dir.join("a.ts"), "x").unwrap();
     git(
         &dir,
         &[
@@ -79,7 +79,7 @@ fn repo_with_commits(root: &Path) -> String {
         ],
         Some("2026-11-30T10:00:00"),
     );
-    std::fs::write(dir.join("a.txt"), "y").unwrap();
+    std::fs::write(dir.join("a.ts"), "y").unwrap();
     git(
         &dir,
         &[
@@ -1001,4 +1001,432 @@ async fn until_the_user_says_who_they_are_nobody_gets_their_work() {
     assert_eq!((o["own"].as_bool(), o["leaveYear"][0]["type"].as_str()), (Some(true), Some("Sick leave")));
     let (_, theirs) = t.get(&format!("/overview?person={COLLEAGUE}")).await;
     assert_eq!(theirs["own"], false);
+}
+
+// --- the sprint summary the Telegram bot sends --------------------------------------------------
+
+const OWNER: i64 = 555004821;
+
+async fn pair_phone(t: &T) {
+    let token = "123456789:AAFakeTokenForDevHubTestsOnly0000000";
+    call(&t.c, "PUT", "/connections/telegram/token", Some(json!({ "token": token }))).await;
+    let mut said = false;
+    for _ in 0..500 {
+        let s = call(&t.c, "GET", "/telegram", None).await.1;
+        if !s["paired"].is_null() {
+            return;
+        }
+        if let Some(code) = s["pairing"]["code"].as_str().filter(|_| !said && s["polling"] == "polling") {
+            t.f.control("telegram/say", json!({ "text": code })).await;
+            said = true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("not paired");
+}
+
+/// The summaries the phone got, oldest first.
+async fn summaries(t: &T) -> Vec<String> {
+    let sent = t.f.control("telegram/sent", json!({ "chatId": OWNER })).await;
+    let texts = sent.as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().to_string());
+    texts.filter(|x| x.starts_with("Sprint ")).collect()
+}
+
+async fn switch(t: &T, on: bool, time: &str) -> Value {
+    let (s, b) = call(&t.c, "PUT", "/telegram/summary", Some(json!({ "on": on, "time": time }))).await;
+    assert_eq!(s, 200, "{b}");
+    b
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bot_sends_my_points_once_on_my_last_working_day() {
+    use devhub_core::telegram::summary::check;
+    let t = team().await;
+    pair_phone(&t).await;
+    let last = |offset: i64| {
+        let c = t.c.clone();
+        async move {
+            let b = call(&c, "GET", &format!("/dashboard/points?sprint={offset}&person={ME}"), None).await.1;
+            b["lastWorkDay"].as_str().unwrap().to_string()
+        }
+    };
+    let end = last(0).await;
+    let prev = last(-1).await;
+    assert!(prev.as_str() < "2026-12-04" && end.as_str() > "2026-12-04", "{prev} {end}");
+
+    // Off until the user turns it on.
+    let (_, v) = call(&t.c, "GET", "/telegram/summary", None).await;
+    assert_eq!((v["on"].as_bool(), v["time"].as_str(), v["next"]["date"].as_str()), (Some(false), Some("17:00"), Some(end.as_str())));
+    check(&t.c, &format!("{end} 18:00")).await.unwrap();
+    assert!(summaries(&t).await.is_empty());
+
+    // On: not before its time, and never a sprint that ended before it was turned on.
+    assert_eq!(switch(&t, true, "17:00").await["next"]["date"], json!(end));
+    check(&t.c, "2026-12-04 23:59").await.unwrap();
+    check(&t.c, &format!("{end} 16:59")).await.unwrap();
+    assert!(summaries(&t).await.is_empty());
+
+    // At its time: my points only, and once.
+    check(&t.c, &format!("{end} 17:00")).await.unwrap();
+    check(&t.c, &format!("{end} 17:01")).await.unwrap();
+    check(&t.c, "2026-12-31 09:00").await.unwrap();
+    let got = summaries(&t).await;
+    assert_eq!(got.len(), 1, "{got:?}");
+    let mine = t.get(&format!("/points?person={ME}")).await.1;
+    assert_eq!(json!(got[0]), mine["summary"]);
+    assert!(got[0].contains("(total 4.5 points)") && !got[0].contains("Fuse"), "{}", got[0]);
+    let log = call(&t.c, "GET", "/telegram", None).await.1["log"][0].clone();
+    assert_eq!((log["command"].as_str(), log["result"].as_str()), (Some("(sprint summary)"), Some("ok")));
+
+    // Send now: another one, whenever.
+    assert_eq!(call(&t.c, "POST", "/telegram/summary/send", None).await.0, 200);
+    assert_eq!(summaries(&t).await.len(), 2);
+    t.c.telegram.stop(&t.c).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missed_summary_is_sent_later_and_leave_moves_it() {
+    use devhub_core::telegram::summary::check;
+    let t = team().await;
+    pair_phone(&t).await;
+    let view = switch(&t, true, "17:00").await;
+    let end = view["next"]["date"].as_str().unwrap().to_string();
+    // Leave on the last day: the working day before it.
+    let next = devhub_core::dates::plus_days(end.parse().unwrap(), 1).to_string();
+    set_events(&t.c, &[ev("Vacation leave", &end, &next, json!({ "attendees": [] }))]);
+    let moved = call(&t.c, "GET", "/telegram/summary", None).await.1["next"]["date"].as_str().unwrap().to_string();
+    assert!(moved < end, "{moved} {end}");
+
+    // No phone to send to: nothing is marked as sent, so it goes out once there is one again.
+    t.c.telegram.stop(&t.c).await;
+    assert!(check(&t.c, &format!("{moved} 17:00")).await.is_err());
+    t.c.telegram.start(&t.c).await;
+    check(&t.c, &format!("{next} 08:30")).await.unwrap();
+    check(&t.c, &format!("{next} 17:00")).await.unwrap();
+    assert_eq!(summaries(&t).await.len(), 1);
+
+    for bad in [json!({ "on": true }), json!({ "on": true, "time": "25:00" }), json!({ "on": "yes", "time": "17:00" })] {
+        assert_eq!(call(&t.c, "PUT", "/telegram/summary", Some(bad)).await.0, 400);
+    }
+    t.c.telegram.stop(&t.c).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_summary_while_devhub_does_not_know_who_i_am() {
+    use devhub_core::telegram::summary::check;
+    let t = setup().await;
+    pair_phone(&t).await;
+    let v = switch(&t, true, "17:00").await;
+    assert!(v["problem"].as_str().unwrap().contains("This is me"), "{v}");
+    assert!(check(&t.c, "2026-12-31 17:00").await.is_err());
+    assert_eq!(call(&t.c, "POST", "/telegram/summary/send", None).await.0, 502);
+    assert!(summaries(&t).await.is_empty());
+    t.c.telegram.stop(&t.c).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_clock_sends_the_summary_by_itself() {
+    let t = team().await;
+    pair_phone(&t).await;
+    // On leave for the rest of the sprint: today is the last working day.
+    set_events(&t.c, &[ev("Vacation leave", "2026-12-05", "2026-12-20", json!({ "attendees": [] }))]);
+    switch(&t, true, "23:59").await;
+    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+    let n = devhub_core::dates::now_local();
+    let time = format!("{:02}:{:02}", n.hour(), n.minute());
+    if time == "23:59" {
+        return; // the one minute of the day in which "later today" does not exist
+    }
+    assert!(summaries(&t).await.is_empty());
+    switch(&t, true, &time).await;
+    for _ in 0..200 {
+        if !summaries(&t).await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+    assert_eq!(summaries(&t).await.len(), 1);
+    t.c.telegram.stop(&t.c).await;
+}
+
+/// Everything the phone got that starts like a report, oldest first.
+async fn reports(t: &T) -> Vec<String> {
+    let sent = t.f.control("telegram/sent", json!({ "chatId": OWNER })).await;
+    let texts = sent.as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().to_string());
+    texts.filter(|x| x.starts_with("📋")).collect()
+}
+
+/// A commit on a task branch that changes `file`.
+fn commit(t: &T, branch: &str, file: &str, msg: &str, at: &str) {
+    let dir = t._d.path().join("repo");
+    let _ = Command::new("git").args(["branch", branch, "main"]).current_dir(&dir).output();
+    git(&dir, &["switch", "-q", branch], None);
+    let f = dir.join(file);
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    std::fs::write(&f, format!("{msg} {at}")).unwrap();
+    git(&dir, &["add", "-A"], None);
+    git(&dir, &["-c", "user.email=dev@example.com", "commit", "-q", "-m", msg], Some(at));
+}
+const IMAGE_BLOCK: &str = "eeeeeeee-0000-4000-8000-000000000001";
+const AUTH: &str = "feature/DEV-141-refactor-auth";
+
+async fn daily(t: &T, lang: &str, since: &str) -> Value {
+    let (s, b) = call(&t.c, "PUT", "/telegram/daily", Some(json!({ "on": true, "time": "17:00", "lang": lang }))).await;
+    assert_eq!(s, 200, "{b}");
+    // The bot's own clock looks once (nothing is due since just now); from here the test decides.
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let mut v = t.c.db.setting("telegram.dailyReport").unwrap().unwrap();
+    v["since"] = json!(since);
+    t.c.db.put_setting("telegram.dailyReport", &v).unwrap();
+    b
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_bot_reports_my_day_once_after_each_working_day() {
+    use devhub_core::telegram::daily::check;
+    let t = team().await;
+    commit(&t, AUTH, "a.ts", "friday", "2026-12-04T10:00:00");
+    pair_phone(&t).await;
+    let v = daily(&t, "en", "2026-11-01 00:00").await;
+    assert_eq!((v["on"].as_bool(), v["lang"].as_str(), v["problem"].as_str()), (Some(true), Some("en"), None), "{v}");
+
+    // Thursday was sick leave, so before Friday's time the last one due is Wednesday's.
+    check(&t.c, "2026-12-04 16:59").await.unwrap();
+    assert!(reports(&t).await[0].starts_with("📋 Daily report · 02/12/2026"), "{:?}", reports(&t).await);
+    check(&t.c, "2026-12-04 17:00").await.unwrap();
+    check(&t.c, "2026-12-04 17:01").await.unwrap();
+    // Nothing on the weekend.
+    check(&t.c, "2026-12-06 18:00").await.unwrap();
+    let got = reports(&t).await;
+    assert_eq!(got.len(), 2, "{got:?}");
+    let today = &got[1];
+    assert!(today.starts_with("📋 Today's work · 04/12/2026"), "{today}");
+    // The id and title come from Notion, the words from Claude; a colleague's task is not in it.
+    assert!(today.contains("DEV-141 · Refactor auth middleware") && today.contains("Done\n• Work on 1"), "{today}");
+    assert!(today.contains("Problem\n• ") && !today.contains("Their"), "{today}");
+    let log = call(&t.c, "GET", "/telegram", None).await.1["log"][0].clone();
+    assert_eq!((log["command"].as_str(), log["result"].as_str()), (Some("(daily report)"), Some("ok")));
+
+    // Thai, now.
+    daily(&t, "th", "2026-11-01 00:00").await;
+    assert_eq!(call(&t.c, "POST", "/telegram/daily/send", None).await.0, 200);
+    assert!(reports(&t).await[2].starts_with("📋 สรุปงานวันนี้ · 04/12/2026"));
+    for bad in [json!({ "on": true, "time": "17:00" }), json!({ "on": true, "time": "17:00", "lang": "xx" }), json!({ "on": true, "time": "5pm", "lang": "th" })] {
+        assert_eq!(call(&t.c, "PUT", "/telegram/daily", Some(bad)).await.0, 400);
+    }
+    t.c.telegram.stop(&t.c).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_report_holds_coding_in_work_hours_and_named_overtime_only() {
+    use devhub_core::telegram::daily::check;
+    let t = team().await;
+    let claude = t._d.path().join("claude");
+    std::env::set_var("CLAUDE_CONFIG_DIR", &claude);
+    let (export, node) = ("feature/DEV-143-export", "feature/DEV-144-node");
+    // DEV-143 has 2 h overtime on Wednesday the 2nd; nothing says the evening of the 4th is.
+    // "FAIL": Claude refuses, so the report lists the commits themselves.
+    commit(&t, export, "b.ts", "wednesday noon FAIL", "2026-12-02T12:00:00");
+    commit(&t, export, "b.ts", "wednesday overtime", "2026-12-02T19:00:00");
+    commit(&t, AUTH, "a.ts", "wednesday for free", "2026-12-02T21:00:00");
+    commit(&t, AUTH, "a.ts", "too early", "2026-12-04T08:29:00");
+    commit(&t, AUTH, "a.ts", "friday morning FAIL", "2026-12-04T08:30:00");
+    commit(&t, AUTH, "docs/plan.md", "friday document", "2026-12-04T11:00:00");
+    commit(&t, AUTH, "a.ts", "friday night", "2026-12-04T20:00:00");
+    commit(&t, node, "README.md", "only a document", "2026-12-04T10:00:00");
+    commit(&t, node, "c.ts", "only at night", "2026-12-04T23:00:00");
+    assert_eq!(call(&t.c, "POST", "/dashboard/rescan", None).await.0, 200);
+    let page = |title: &str| -> String {
+        t.c.db.conn().query_row("SELECT id FROM notion_pages WHERE data LIKE ?1", [format!("%\"{title}%")], |r| r.get(0)).unwrap()
+    };
+    let log = |page: &str, kind: &str, r: &str| {
+        t.c.db.conn().execute("INSERT INTO activity (date, page_id, kind, ref) VALUES ('2026-12-04', ?1, ?2, ?3)", [page, kind, r]).unwrap();
+    };
+    // Only a new status: no coding.
+    log(&page("Fix login redirect"), "status", "st-review");
+    // Code Claude edited, not committed yet.
+    let dir = dunce::canonicalize(t._d.path().join("repo")).unwrap().to_string_lossy().into_owned();
+    assert_eq!(call(&t.c, "POST", "/claude/projects", Some(json!({ "path": dir }))).await.0, 201);
+    let folder: String = dir.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let folder = claude.join("projects").join(folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let edit = |file: &str, hm: &str| {
+        let at = format!("2026-12-04T{hm}:00").parse::<jiff::civil::DateTime>().unwrap().to_zoned_datetime(jiff::tz::TimeZone::system()).unwrap().timestamp();
+        json!({ "type": "assistant", "timestamp": at.to_string(), "message": { "content": [
+            { "type": "tool_use", "name": "Edit", "input": { "file_path": format!("{dir}/{file}") } }] } }).to_string() + "\n"
+    };
+    std::fs::write(folder.join("s-code.jsonl"), edit("src/x.ts", "14:00")).unwrap();
+    std::fs::write(folder.join("s-doc.jsonl"), edit("docs/x.md", "14:00") + &edit("src/x.ts", "19:00")).unwrap();
+    log(&page("Shared task"), "session", "s-code");
+    log(&page("Fix login redirect"), "session", "s-doc");
+    pair_phone(&t).await;
+    daily(&t, "en", "2026-11-01 00:00").await;
+
+    // Wednesday's own report: its evening is not in it, and the overtime comes with the next one.
+    check(&t.c, "2026-12-04 09:00").await.unwrap();
+    let wed = reports(&t).await.pop().unwrap();
+    assert!(wed.starts_with("📋 Daily report · 02/12/2026") && wed.contains("• wednesday noon"), "{wed}");
+    assert!(!wed.contains("overtime") && !wed.contains("for free") && !wed.contains("OT:"), "{wed}");
+
+    check(&t.c, "2026-12-04 17:00").await.unwrap();
+    let fri = reports(&t).await.pop().unwrap();
+    assert!(fri.contains("• friday morning") && !fri.contains("friday night") && !fri.contains("too early"), "{fri}");
+    assert!(fri.contains("Shared task\nStatus: In progress\n\nCode edited, not committed yet"), "{fri}");
+    assert!(fri.contains("DEV-143 · Add export to CSV") && fri.contains("OT: 02/12/2026 · 2 h\n\n• wednesday overtime"), "{fri}");
+    for x in ["wednesday noon", "for free", "only at night", "document", "Upgrade Node", "Fix login redirect loop"] {
+        assert!(!fri.contains(x), "{x}: {fri}");
+    }
+
+    // Other work hours, other report.
+    let put = |b: Value| {
+        let c = t.c.clone();
+        async move { call(&c, "PUT", "/telegram/daily", Some(b)).await }
+    };
+    let (s, v) = put(json!({ "on": true, "time": "23:30", "lang": "en", "from": "08:00", "to": "23:15" })).await;
+    assert_eq!((s, v["from"].as_str(), v["to"].as_str()), (200, Some("08:00"), Some("23:15")), "{v}");
+    assert_eq!(call(&t.c, "POST", "/telegram/daily/send", None).await.0, 200);
+    let late = reports(&t).await.pop().unwrap();
+    for x in ["too early", "friday night", "only at night", "Fix login redirect loop"] {
+        assert!(late.contains(x), "{x}: {late}");
+    }
+    // A task in a status only the lead sets is not reported, whatever was done on it.
+    t.c.db.put_setting(devhub_core::envfile::LOCKED_KEY, &json!(["in progress"])).unwrap();
+    assert_eq!(call(&t.c, "POST", "/telegram/daily/send", None).await.0, 200);
+    let rest = reports(&t).await.pop().unwrap();
+    assert!(!rest.contains("Refactor auth") && !rest.contains("Shared task") && rest.contains("Fix login redirect loop"), "{rest}");
+    for (from, to) in [("17:00", "08:30"), ("09:00", "09:00"), ("9", "17:00")] {
+        assert_eq!(put(json!({ "on": true, "time": "17:00", "lang": "en", "from": from, "to": to })).await.0, 400);
+    }
+    // A report sent after work holds that evening's overtime; the next one does not repeat it.
+    t.c.db.put_setting(devhub_core::envfile::LOCKED_KEY, &json!([])).unwrap();
+    let mut v = t.c.db.setting("telegram.dailyReport").unwrap().unwrap();
+    for (k, x) in [("time", "21:30"), ("from", "08:30"), ("to", "17:00"), ("sent", ""), ("since", "2026-11-01 00:00")] {
+        v[k] = json!(x);
+    }
+    t.c.db.put_setting("telegram.dailyReport", &v).unwrap();
+    check(&t.c, "2026-12-04 09:00").await.unwrap();
+    let wed = reports(&t).await.pop().unwrap();
+    assert!(wed.contains("OT: 02/12/2026 · 2 h\n\n• wednesday overtime"), "{wed}");
+    check(&t.c, "2026-12-04 21:30").await.unwrap();
+    let fri = reports(&t).await.pop().unwrap();
+    assert!(fri.contains("04/12/2026") && fri.contains("• friday morning") && !fri.contains("wednesday"), "{fri}");
+    t.c.telegram.stop(&t.c).await;
+}
+
+/// Changes the fake Notion got: not GET, and not a search or query.
+async fn notion_writes(t: &T) -> usize {
+    let calls = t.f.control("notion/calls", json!({})).await;
+    calls.as_array().unwrap().iter().filter(|c| {
+        let c = c.to_string();
+        c.contains("PATCH") || c.contains("DELETE") || (c.contains("POST") && !c.contains("query") && !c.contains("search"))
+    }).count()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_only_the_lead_changes_is_never_touched() {
+    let t = team().await;
+    let page = |title: &str| -> String {
+        t.c.db.conn().query_row("SELECT id FROM notion_pages WHERE data LIKE ?1", [format!("%\"{title}%")], |r| r.get(0)).unwrap()
+    };
+    let (auth, export) = (page("Refactor auth"), page("Add export"));
+    t.c.db.put_setting(devhub_core::envfile::LOCKED_KEY, &json!(["REVIEW"])).unwrap();
+    let board = call(&t.c, "GET", "/tasks/board", None).await.1;
+    assert_eq!(board["lockedOptionIds"], json!(["st-review"]));
+    // Another task may change, but not to that status.
+    let status = |o: &str| json!({ "propId": "p-status", "value": { "type": "status", "option": { "id": o, "name": "x", "color": "gray" } } });
+    assert_eq!(call(&t.c, "PATCH", &format!("/tasks/pages/{auth}"), Some(status("st-todo"))).await.0, 200);
+    let before = notion_writes(&t).await;
+    // The lead moves it in Notion; DevHub has not synced since.
+    t.f.control("notion/touch", json!({ "id": auth, "props": { "Status": { "status": { "id": "st-review" } } } })).await;
+
+    let pid = {
+        let dir = t._d.path().join("repo");
+        call(&t.c, "POST", "/claude/projects", Some(json!({ "path": dir }))).await.1["id"].as_i64().unwrap()
+    };
+    let fix = page("Fix login redirect");
+    for (method, path, body) in [
+        ("PATCH", format!("/tasks/pages/{export}"), status("st-todo")),
+        ("PATCH", format!("/tasks/pages/{auth}"), status("st-todo")),
+        ("PATCH", format!("/tasks/pages/{fix}"), status("st-review")),
+        ("PATCH", format!("/tasks/pages/{export}"), json!({ "propId": "p-diff", "value": { "type": "number", "number": 1 } })),
+        ("POST", format!("/tasks/pages/{export}/comments"), json!({ "text": "hi" })),
+        ("POST", format!("/tasks/pages/{export}/start"), json!({ "claudeProjectId": pid })),
+        ("POST", "/tasks/pages".into(), json!({ "title": "New", "statusOptionId": "st-review" })),
+    ] {
+        let (s, b) = call(&t.c, method, &path, Some(body)).await;
+        assert!(matches!(s, 400 | 409), "{method} {path}: {s} {b}");
+        if s == 400 {
+            assert!(path.contains(&export), "{b}"); // the difficulty here is a select
+        }
+    }
+    assert_eq!(notion_writes(&t).await, before, "nothing reached Notion");
+
+    // Claude in DevHub, in Auto mode.
+    let mut rx = t.c.events.subscribe();
+    let mut run = String::new();
+    for (prompt, allowed) in [
+        (format!(r#"notion API-patch-page {{"page_id":"{fix}","properties":{{"Difficulty":1}}}}"#), true),
+        (format!(r#"notion API-retrieve-a-page {{"page_id":"{export}"}}"#), true),
+        (format!(r#"notion API-patch-page {{"page_id":"{export}","properties":{{"Difficulty":1}}}}"#), false),
+        (format!(r#"notion API-patch-page {{"page_id":"{}","archived":true}}"#, auth.replace('-', "")), false),
+        (format!(r#"notion API-patch-page {{"page_id":"{fix}","properties":{{"Status":{{"status":{{"name":"Review"}}}}}}}}"#), false),
+        (format!(r#"notion API-patch-page {{"page_id":"{fix}","properties":{{"Status":{{"status":{{"id":"st-review"}}}}}}}}"#), false),
+        (format!(r#"notion API-create-a-comment {{"parent":{{"page_id":"{export}"}}}}"#), false),
+        (format!(r#"bash curl -X PATCH https://api.notion.com/v1/pages/{export} -d x"#), false),
+        (r#"notion API-update-a-block {"block_id":"BLOCK"}"#.replace("BLOCK", IMAGE_BLOCK), false),
+    ] {
+        let (path, body) = if run.is_empty() {
+            ("/claude/runs".to_string(), json!({ "projectId": pid, "prompt": prompt, "mode": "auto" }))
+        } else {
+            (format!("/claude/runs/{run}/messages"), json!({ "text": prompt }))
+        };
+        let (s, b) = call(&t.c, "POST", &path, Some(body)).await;
+        assert!(s < 300, "{b}");
+        if run.is_empty() {
+            run = b["id"].as_str().unwrap().into();
+        }
+        let end = std::time::Duration::from_secs(20);
+        let got = tokio::time::timeout(end, async {
+            loop {
+                let Ok(e) = rx.recv().await else { continue };
+                let st = e["item"]["status"].as_str().unwrap_or("").to_string();
+                if e["type"] == "claude.item" && e["item"]["kind"] == "tool" && matches!(st.as_str(), "ok" | "denied" | "error") {
+                    return st;
+                }
+            }
+        }).await.expect("a finished tool call");
+        assert_eq!(got, if allowed { "ok" } else { "denied" }, "{prompt}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_report_goes_out_without_claude_and_after_telegram_failed() {
+    use devhub_core::telegram::daily::check;
+    let t = team().await;
+    // "FAIL" makes the scripted Claude refuse.
+    commit(&t, AUTH, "a.ts", "FAIL on purpose", "2026-12-04T10:00:00");
+    pair_phone(&t).await;
+    daily(&t, "en", "2026-12-04 00:00").await;
+    t.c.telegram.stop(&t.c).await;
+    assert!(check(&t.c, "2026-12-04 17:00").await.is_err());
+    t.c.telegram.start(&t.c).await;
+    check(&t.c, "2026-12-04 17:05").await.unwrap();
+    let got = reports(&t).await;
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!(got[0].contains("Claude could not summarise") && got[0].contains("Refactor auth middleware"), "{}", got[0]);
+    t.c.telegram.stop(&t.c).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_holiday_from_the_settings_file_is_no_working_day() {
+    let t = team().await;
+    let last = || async { call(&t.c, "GET", &format!("/dashboard/points?sprint=0&person={ME}"), None).await.1 };
+    let before = last().await;
+    let day = before["lastWorkDay"].as_str().unwrap().to_string();
+    t.c.db.put_setting(devhub_core::envfile::HOLIDAYS_KEY, &json!({ day.clone(): "New Year" })).unwrap();
+    let after = last().await;
+    assert!(after["lastWorkDay"].as_str().unwrap() < day.as_str(), "{after}");
+    let pts = |v: &Value| v["capacity"]["points"].as_f64().unwrap();
+    assert_eq!(pts(&before) - pts(&after), 2.0);
 }

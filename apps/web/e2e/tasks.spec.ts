@@ -66,6 +66,42 @@ test('connect Notion, map the database and see the board', async ({ page }) => {
   await expect(page.getByTestId('task-card')).toHaveCount(4);
 });
 
+test('an old sync error is not shown while the next sync runs', async ({ page }) => {
+  let syncing = true;
+  await page.route(/\/api\/tasks\/(board|sync)/, async (route) => {
+    const res = await route.fetch();
+    const board = (await res.json()) as object;
+    await route.fulfill({ response: res, json: { ...board, syncing, error: 'Could not reach' } });
+  });
+  await page.goto(`/tasks#token=${E2E_TOKEN}`);
+  await expect(page.getByTestId('sync-status')).toContainText('Syncing');
+  await expect(page.getByText('Could not reach')).toHaveCount(0);
+  syncing = false;
+  await page.reload();
+  await expect(page.getByText('Could not reach')).toBeVisible();
+  await page.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
+test('a task in a status only the lead sets can be read, not changed', async ({ page }) => {
+  await page.route(/\/tasks\/(board|sync)/, async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({
+      response: res,
+      json: { ...(await res.json()), lockedOptionIds: ['st-review'] },
+    });
+  });
+  await page.goto(`/tasks#token=${E2E_TOKEN}`);
+  const card = page.getByTestId('col-Review').getByTestId('task-card').first();
+  await expect(card).toHaveAttribute('draggable', 'false');
+  await card.click();
+  const drawer = page.getByTestId('task-drawer');
+  await expect(drawer.getByTestId('task-locked')).toContainText('Only your lead');
+  await expect(drawer.getByLabel('Difficulty')).toBeDisabled();
+  await expect(drawer.getByRole('button', { name: 'Copy task ID' })).toBeEnabled();
+  await expect(drawer.getByRole('button', { name: 'Start this task' })).toHaveCount(0);
+  await expect(drawer.getByLabel('Write a comment')).toBeHidden();
+});
+
 test('drag a card to another status and edit in the drawer', async ({ page }) => {
   await page.goto(`/tasks#token=${E2E_TOKEN}`);
   const card = page.getByTestId('task-card').filter({ hasText: 'Fix login redirect loop' });
@@ -76,6 +112,15 @@ test('drag a card to another status and edit in the drawer', async ({ page }) =>
 
   await page.getByTestId('task-card').filter({ hasText: 'Add export to CSV' }).click();
   const drawer = page.getByTestId('task-drawer');
+  // The Task ID row has a copy button, like Notion's. Only Chromium lets a test read the clipboard.
+  await page
+    .context()
+    .grantPermissions(['clipboard-read', 'clipboard-write'])
+    .catch(() => {});
+  await drawer.getByRole('button', { name: 'Copy task ID' }).click();
+  await expect(page.getByText(/^DEV-\d+ copied$/)).toBeVisible();
+  if (test.info().project.name === 'chromium')
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/^DEV-\d+$/);
   await drawer.getByLabel('Difficulty').selectOption({ label: '5' });
   await expect(
     page.getByTestId('task-card').filter({ hasText: 'Add export to CSV' }),

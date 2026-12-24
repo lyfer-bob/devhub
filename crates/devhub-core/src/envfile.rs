@@ -18,6 +18,10 @@ use crate::db::Db;
 const MAX_BYTES: u64 = 64 * 1024;
 const MAX_LINES: usize = 500;
 const MAX_VALUE: usize = 1000;
+/// {"YYYY-MM-DD": name} from `DEVHUB_HOLIDAYS`.
+pub const HOLIDAYS_KEY: &str = "timesheet.holidays";
+/// Status names from `DEVHUB_LOCKED_STATUSES`.
+pub const LOCKED_KEY: &str = "tasks.lockedStatuses";
 
 /// Every key DevHub reads, with what it is for (English, Thai). Anything else is reported as unknown.
 pub const KEYS: &[(&str, &str, &str)] = &[
@@ -41,6 +45,16 @@ pub const KEYS: &[(&str, &str, &str)] = &[
         "DEVHUB_BD_KEYWORDS",
         "Words that must appear with BD in a Break Down day's event title, comma-separated",
         "คำที่ต้องมีคู่กับ BD ในหัวข้อนัดวัน Break Down คั่นด้วย ,",
+    ),
+    (
+        "DEVHUB_HOLIDAYS",
+        "Company holidays Notion does not have yet: YYYY-MM-DD and a name, comma-separated",
+        "วันหยุดบริษัทที่ยังไม่มีใน Notion: YYYY-MM-DD ตามด้วยชื่อ คั่นด้วย ,",
+    ),
+    (
+        "DEVHUB_LOCKED_STATUSES",
+        "Statuses only the lead may set or change, comma-separated: DevHub and Claude leave those tasks alone",
+        "สถานะที่หัวหน้าปรับได้คนเดียว คั่นด้วย , (DevHub และ Claude จะไม่แตะ task เหล่านั้น)",
     ),
 ];
 
@@ -67,6 +81,8 @@ pub fn path(data_dir: &Path) -> PathBuf {
 
 /// Reads `<data_dir>/.env` (if any) and applies it to the settings in `db`.
 pub fn load(db: &Db, data_dir: &Path) -> Report {
+    // Set only here, so a line taken out of the file is a holiday no more.
+    let _ = db.put_setting(HOLIDAYS_KEY, &json!({}));
     let p = path(data_dir);
     let mut r = Report { path: p.display().to_string(), ..Default::default() };
     let Ok(meta) = std::fs::symlink_metadata(&p) else { return r };
@@ -89,7 +105,13 @@ pub fn load(db: &Db, data_dir: &Path) -> Report {
         }
     }
     match std::fs::read_to_string(&p) {
-        Ok(text) => apply(db, &text, &mut r),
+        Ok(text) => {
+            apply(db, &text, &mut r);
+            // Only a file that was read can take the lock off: one that cannot be read keeps it.
+            if !r.applied.iter().chain(r.problems.iter().map(|p| &p.key)).any(|k| k == "DEVHUB_LOCKED_STATUSES") {
+                let _ = db.put_setting(LOCKED_KEY, &json!([]));
+            }
+        }
         Err(_) => r.problems.push(problem(crate::i18n::t("file", "ไฟล์"), crate::i18n::t("Cannot be read (must be UTF-8)", "อ่านไม่ได้ (ต้องเป็น UTF-8)"))),
     }
     r
@@ -216,6 +238,26 @@ fn apply(db: &Db, text: &str, r: &mut Report) {
                     r.applied.push(k);
                 }
             }
+            "DEVHUB_LOCKED_STATUSES" => {
+                if db.put_setting(LOCKED_KEY, &json!(list(&v))).is_ok() {
+                    r.applied.push(k);
+                }
+            }
+            "DEVHUB_HOLIDAYS" => {
+                let days: Option<Map<_, _>> = list(&v)
+                    .iter()
+                    .map(|s| {
+                        let (day, name) = s.split_once(char::is_whitespace).unwrap_or((s, ""));
+                        let day = crate::dates::parse_day(day)?.to_string();
+                        let name = if name.trim().is_empty() { "Holiday" } else { name.trim() };
+                        Some((day, json!(name)))
+                    })
+                    .collect();
+                match days {
+                    Some(d) if db.put_setting(HOLIDAYS_KEY, &json!(d)).is_ok() => r.applied.push(k),
+                    _ => bad(r, k, crate::i18n::t("Each day must be YYYY-MM-DD and a name", "แต่ละวันต้องเป็น YYYY-MM-DD ตามด้วยชื่อ")),
+                }
+            }
             _ => {
                 let (field, value) = match k.as_str() {
                     "DEVHUB_DAY_POINTS" => ("dayPoints", num(&v)),
@@ -338,6 +380,23 @@ mod tests {
     }
 
     #[test]
+    fn holidays_are_dates_with_names() {
+        let (db, r) = run("DEVHUB_HOLIDAYS=2027-01-01 New Year, 2027-04-13 วันสงกรานต์,2027-12-31\n");
+        assert_eq!(r.applied, ["DEVHUB_HOLIDAYS"]);
+        let want = json!({ "2027-01-01": "New Year", "2027-04-13": "วันสงกรานต์", "2027-12-31": "Holiday" });
+        assert_eq!(db.setting(HOLIDAYS_KEY).unwrap(), Some(want));
+        // One wrong day refuses the line: a holiday must not go missing quietly.
+        for bad in ["1 Jan 2027", "2027-02-30 No such day", "2027-01-01 A, soon"] {
+            let (db, r) = run(&format!("DEVHUB_HOLIDAYS={bad}\n"));
+            assert_eq!((r.problems.len(), db.setting(HOLIDAYS_KEY).unwrap()), (1, None), "{bad}");
+        }
+        // Taken out of the file: gone.
+        let dir = std::env::temp_dir().join(format!("devhub-env-{}", uuid::Uuid::new_v4()));
+        assert!(!load(&db, &dir).found);
+        assert_eq!(db.setting(HOLIDAYS_KEY).unwrap(), Some(json!({})));
+    }
+
+    #[test]
     fn file_checks() {
         let dir = std::env::temp_dir().join(format!("devhub-env-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -355,6 +414,24 @@ mod tests {
         assert_eq!(load(&db, &dir).applied, ["DEVHUB_DAY_POINTS"]);
         std::fs::write(path(&dir), "#".repeat(70 * 1024)).unwrap();
         assert!(load(&db, &dir).problems[0].reason.contains("64 KB"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn locked_statuses_stay_until_a_readable_file_drops_them() {
+        let db = Db::memory().unwrap();
+        let dir = std::env::temp_dir().join(format!("devhub-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let locked = || db.setting(LOCKED_KEY).unwrap().unwrap_or_default();
+        std::fs::write(path(&dir), "DEVHUB_LOCKED_STATUSES=Ready to Deploy, Released\n").unwrap();
+        load(&db, &dir);
+        assert_eq!(locked(), json!(["Ready to Deploy", "Released"]));
+        std::fs::write(path(&dir), "#".repeat(70 * 1024)).unwrap();
+        load(&db, &dir);
+        assert_eq!(locked(), json!(["Ready to Deploy", "Released"]));
+        std::fs::write(path(&dir), "DEVHUB_DAY_POINTS=2\n").unwrap();
+        load(&db, &dir);
+        assert_eq!(locked(), json!([]));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

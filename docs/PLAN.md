@@ -131,11 +131,11 @@ Built on the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/sessio
 | Ask before editing files / running commands | `canUseTool` callback shows an Allow / Deny box with the diff to be applied |
 | Switch modes | `setPermissionMode()`: auto (the default) ↔ default ↔ acceptEdits ↔ plan |
 | Name / tag sessions | The SDK's session management functions (e.g. rename/tag) |
-| Cost | Show tokens and cost from every result message |
+| Cost | Show tokens from every result message; the cost is the total in the latest one, which already covers the whole session |
 
 References: [Sessions](https://code.claude.com/docs/en/agent-sdk/sessions), [Permissions](https://code.claude.com/docs/en/agent-sdk/permissions), [User input / approvals](https://code.claude.com/docs/en/agent-sdk/user-input)
 
-**Rendering:** tool calls are shown as collapsible cards (Read, Edit, Bash); Edit diffs use the same component as the Git page. Messages stream to the page one event at a time.
+**Rendering:** tool calls in a row are one quiet line that says what was done ("Edited 7 files, ran 4 commands +376 −34 ›", with what failed, was denied or is running now, and the Undo of the newest git command); a click opens the list of cards (Read, Edit, Bash), one more click a card. Questions from Claude keep their own card; Edit diffs use the same component as the Git page. Messages stream to the page one event at a time.
 
 **Watch out:** `bypassPermissions` and `dontAsk` are never offered, because the SDK then approves every tool without calling `canUseTool` at all ([docs](https://code.claude.com/docs/en/agent-sdk/permissions)). `auto` lets Claude Code's classifier approve routine calls and asks when unsure; DevHub's deny rules run first in every mode.
 
@@ -238,6 +238,12 @@ The core runs the bot itself, receiving messages with long polling (`getUpdates`
 | `/stop` | Stop the running Claude task |
 | `/help` | All commands |
 
+**Sprint points summary** (2026-12-24): switched on on the Telegram page (off at first), the bot sends the user their own points, the text of "Points summary for your lead", at 17:00 (or another time) on the last day of the sprint they work; holidays and leave move it to the day before. If the computer was off or asleep then, it goes out as soon as DevHub runs again, once per sprint. **Send now** sends the points so far. It needs to know who the user is (**This is me**) and never sends anybody else's points.
+
+**Daily report** (2026-12-24): switched on on the Telegram page (off at first), the bot sends the user what they did, ready to pass on to their lead, at 17:00 (or another time) on every day they work (Break Down days too; holidays, leave and weekends are skipped). Per task: ID, title, status, what was done, the problem and the solution, in plain words, in Thai or English. **Only tasks with real coding are in it** (user rule 2026-12-24): a commit that changes code, or a code file Claude edited, **in the work hours** of that day (08:30–17:00, set on the same card). A task that only got a new status, a document or notes is not reported, and neither is a task in a locked status (below). What was done outside those hours, or on a day off, is left out too (that work is not man-hours), except **overtime that names a task**: a row of the Notion OT database linked to a task, or hours typed for a task on a weekend in the timesheet. Overtime done after the report went out comes with the next report, with its date and hours; what a report already named is not repeated. The hours only concern this report: the timesheet and the points still weigh a day's tasks by all of its activity. DevHub writes the ID, title and status; Claude (Sonnet, the user's own login) writes the rest from the task's Notion page, its comments and the commit messages, each as a heading with a few short points under it (what was changed; what went wrong, why, and what it did to users; how the fix works), with the usual technical words explained in brackets. Claude uses only what they say: with no problem or solution in them, that heading is left out. Test results, wording edits, clean-up and other work outside the scope of the task stay out. If Claude cannot answer, the commit messages go out instead. If the computer was off, the last working day is sent once when DevHub runs again. **Send now** sends the day so far.
+
+**Tasks only the lead changes** (user rule 2026-12-24): `DEVHUB_LOCKED_STATUSES` in the settings file names statuses such as Ready to Deploy. DevHub changes nothing on a task in one of them (no status, property, comment or **Start this task**) and moves no task into one; the Tasks page shows them read-only. The status is read from Notion right before each write, and if that fails nothing is written. Claude in DevHub is held to the same rule in every permission mode: the guard looks up the pages and blocks that a call of a Notion tool (or a command naming `api.notion.com`) would change. A script that hides the address or the id is not recognised.
+
 Working with Claude:
 
 - While Claude works, the bot edits the same message every 2–3 seconds to show progress instead of sending a flood of new messages.
@@ -247,6 +253,7 @@ Working with Claude:
 Bot security:
 
 - Reply only to the allowed Telegram user ID (you alone); messages from anyone else are dropped without a reply.
+- A message that starts or changes something (`/claude`, `/resume`, `/task`, a reply to Claude) and arrives more than 10 minutes late, because the computer was off, is not acted on; the bot says so.
 - Setup uses a 6-digit pairing code shown in the app, sent to the bot to prove it is you.
 - The bot token is stored in the OS keychain; if it leaks, revoke it at @BotFather.
 - Chats with the bot are not end-to-end encrypted and pass through Telegram's servers, so never send secrets or `.env` contents, and mask tokens found in output.

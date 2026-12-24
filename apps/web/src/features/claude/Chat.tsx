@@ -25,9 +25,10 @@ import { Markdown } from '../tasks/markdown';
 import { addFiles, filesOf } from './attach';
 import { AttachedFiles } from './AttachedFiles';
 import { findPattern } from './find';
-import { around, earlier, later, MAX_ROWS, newest, type Stretch } from './rows';
+import { around, earlier, later, MAX_ROWS, newest, PAGE_ROWS, type Stretch } from './rows';
 import { FindBar, type Outside } from './FindBar';
 import { QuestionCard } from './QuestionCard';
+import { isFolded, summarize, type ToolItem } from './tools';
 import { NO_DRAFT, useClaude, type Draft } from './store';
 import { errMsg, questionSummary, toolSummary, usageText } from './util';
 
@@ -98,23 +99,50 @@ async function undoTool({ runId, redo }: History, toolId: string, summary: strin
   }
 }
 
+function UndoButton({ history, item }: { history: History; item: ToolItem }) {
+  return (
+    <button
+      type="button"
+      className="btn ghost sm tool-undo"
+      title={
+        history.redo
+          ? t('Redo this command', 'ทำคำสั่งนี้กลับคืน')
+          : t('Undo the repo to before this command', 'ย้อน repo กลับไปก่อนคำสั่งนี้')
+      }
+      onClick={(e) => {
+        e.preventDefault();
+        void undoTool(history, item.id, toolSummary(item.name, item.input));
+      }}
+    >
+      {history.redo ? '↷ Redo' : '↶ Undo'}
+    </button>
+  );
+}
+
 const ToolCard = memo(function ToolCard({
   row,
   item,
   history,
+  open,
 }: {
   /** Its place in the chat. */
   row: number;
   item: Extract<ChatItem, { kind: 'tool' }>;
   /** Set when this call can be undone (or redone) and the run is not busy. */
   history?: History | undefined;
+  open?: boolean;
 }) {
   const question = item.name === 'AskUserQuestion';
   const summary = question
     ? questionSummary(item.input, item.status === 'ok' ? item.result : undefined)
     : toolSummary(item.name, item.input);
   return (
-    <details className={`tool tool-${item.status}`} data-testid="tool-card" data-row={row}>
+    <details
+      className={`tool tool-${item.status}`}
+      data-testid="tool-card"
+      data-row={row}
+      open={open}
+    >
       <summary className="tool-h">
         {item.status === 'running' ? <Spinner /> : STATUS_ICON[item.status]}
         <b>{question ? t('Question', 'คำถาม') : item.name}</b>
@@ -124,23 +152,7 @@ const ToolCard = memo(function ToolCard({
             {question ? t('Skipped', 'ข้าม') : t('Denied', 'ไม่อนุญาต')}
           </span>
         )}
-        {history && item.status !== 'running' && (
-          <button
-            type="button"
-            className="btn ghost sm tool-undo"
-            title={
-              history.redo
-                ? t('Redo this command', 'ทำคำสั่งนี้กลับคืน')
-                : t('Undo the repo to before this command', 'ย้อน repo กลับไปก่อนคำสั่งนี้')
-            }
-            onClick={(e) => {
-              e.preventDefault();
-              void undoTool(history, item.id, summary);
-            }}
-          >
-            {history.redo ? '↷ Redo' : '↶ Undo'}
-          </button>
-        )}
+        {history && item.status !== 'running' && <UndoButton history={history} item={item} />}
       </summary>
       <div className="tool-b">
         <pre className="code">{JSON.stringify(item.input, null, 2)}</pre>
@@ -151,6 +163,67 @@ const ToolCard = memo(function ToolCard({
     </details>
   );
 });
+
+const historyOf = (run: RunInfo | null, id: string): History | undefined =>
+  !run || run.state === 'running' || run.state === 'starting'
+    ? undefined
+    : run.undo?.[id]
+      ? { runId: run.id, redo: false }
+      : run.redo?.[id]
+        ? { runId: run.id, redo: true }
+        : undefined;
+
+/** Tool calls in a row, folded into one line: a click shows them, one more click shows each. */
+function ToolGroup({ row, items, run }: { row: number; items: ToolItem[]; run: RunInfo | null }) {
+  const s = summarize(items);
+  // The newest command that can be undone, without opening the list. The dialog names it.
+  const last = items.findLast((r) => r.status !== 'running' && historyOf(run, r.id));
+  return (
+    <details className="tools" data-testid="tool-group" data-row={row}>
+      <summary className="tools-h">
+        {s.running && <Spinner />}
+        {s.text && <span className="tools-t">{s.text}</span>}
+        {s.running && (
+          <span className="tool-s">
+            <b>{s.running.name}</b>{' '}
+            <span className="mono">{toolSummary(s.running.name, s.running.input)}</span>
+          </span>
+        )}
+        {s.added > 0 && <span className="up">+{s.added}</span>}
+        {s.removed > 0 && <span className="down">−{s.removed}</span>}
+        {s.failed > 0 && (
+          <span className="status-bad">{t(`${s.failed} failed`, `ไม่สำเร็จ ${s.failed}`)}</span>
+        )}
+        {s.denied > 0 && (
+          <span className="status-bad">{t(`${s.denied} denied`, `ไม่อนุญาต ${s.denied}`)}</span>
+        )}
+        <svg
+          width="12"
+          height="12"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          aria-hidden
+        >
+          <path d="M9 6l6 6-6 6" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+        {last && <UndoButton history={historyOf(run, last.id)!} item={last} />}
+      </summary>
+      <div className="tools-b">
+        {items.map((r, i) => (
+          <ToolCard
+            key={r.id}
+            row={row + i}
+            item={r}
+            history={historyOf(run, r.id)}
+            // Nothing to choose from: one click shows it.
+            open={items.length === 1}
+          />
+        ))}
+      </div>
+    </details>
+  );
+}
 
 /** Chat rows grouped like demo.html: user bubbles, Claude blocks holding text + tool cards. */
 export function Messages({
@@ -190,7 +263,16 @@ export function Messages({
   const atEnd = !hiddenAfter;
   useLayoutEffect(() => {
     const el = ref.current;
-    if (el && stick.current && atEnd) el.scrollTop = el.scrollHeight;
+    if (!el || !stick.current || !atEnd) return;
+    el.scrollTop = el.scrollHeight;
+    // Folded tool calls take little room: older rows fill the rest of the page.
+    if (
+      el.clientHeight &&
+      el.scrollHeight <= el.clientHeight &&
+      from &&
+      items.length - from < MAX_ROWS
+    )
+      setPicked({ from: Math.max(0, from - PAGE_ROWS), to: null });
   }, [items, approvals, from, atEnd]);
 
   // What is being read stays where it is when rows come or go above it.
@@ -200,8 +282,10 @@ export function Messages({
     if (!box) return;
     stick.current = false;
     const { top } = box.getBoundingClientRect();
-    const el = [...box.querySelectorAll('[data-row]')].find(
-      (x) => x.getBoundingClientRect().bottom > top,
+    // Of an open group its cards, not the group: rows can come into it above what is read.
+    const el = [...box.querySelectorAll('[data-row]:not(.tools[open])')].find(
+      (x) =>
+        !x.parentElement!.closest('details:not([open])') && x.getBoundingClientRect().bottom > top,
     );
     kept.current = el ? { el, top: el.getBoundingClientRect().top } : null;
     setPicked(next);
@@ -313,32 +397,36 @@ export function Messages({
           ) : (
             <div key={g.key} className="msg-a">
               <ClaudeWho />
-              {g.rows.map((r, i) =>
-                r.kind === 'assistant' ? (
-                  <div key={r.id} className="msg-text" data-row={g.at + i}>
+              {g.rows.map((r, i) => {
+                const row = g.at + i;
+                if (isFolded(r)) {
+                  if (isFolded(g.rows[i - 1])) return null; // in the group before it
+                  let n = i + 1;
+                  while (isFolded(g.rows[n])) n++;
+                  // The same key when rows are added above it, so an open group stays open.
+                  let first = row;
+                  while (isFolded(items[first - 1])) first--;
+                  return (
+                    <ToolGroup
+                      key={`g-${items[first]!.id}`}
+                      row={row}
+                      items={g.rows.slice(i, n) as ToolItem[]}
+                      run={run}
+                    />
+                  );
+                }
+                return r.kind === 'assistant' ? (
+                  <div key={r.id} className="msg-text" data-row={row}>
                     <Markdown text={r.text} notion={false} />
                   </div>
                 ) : r.kind === 'tool' ? (
-                  <ToolCard
-                    key={r.id}
-                    row={g.at + i}
-                    item={r}
-                    history={
-                      !run || run.state === 'running' || run.state === 'starting'
-                        ? undefined
-                        : run.undo?.[r.id]
-                          ? { runId: run.id, redo: false }
-                          : run.redo?.[r.id]
-                            ? { runId: run.id, redo: true }
-                            : undefined
-                    }
-                  />
+                  <ToolCard key={r.id} row={row} item={r} history={historyOf(run, r.id)} />
                 ) : r.kind === 'notice' ? (
-                  <div key={r.id} className={r.error ? 'status-bad' : 'muted'} data-row={g.at + i}>
+                  <div key={r.id} className={r.error ? 'status-bad' : 'muted'} data-row={row}>
                     {r.text}
                   </div>
-                ) : null,
-              )}
+                ) : null;
+              })}
             </div>
           ),
         )}

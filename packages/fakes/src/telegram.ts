@@ -29,6 +29,7 @@ export function createFakeTelegram(opts: { token?: string; pollWaitMs?: number }
   const token = opts.token ?? FAKE_TG_TOKEN;
   const pollWait = opts.pollWaitMs ?? 300;
   let nextUpdate = 1;
+  let busyOnce = false;
   let nextMsg = 100;
   const queue: TgUpdate[] = [];
   const sent: SentMessage[] = [];
@@ -106,6 +107,18 @@ export function createFakeTelegram(opts: { token?: string; pollWaitMs?: number }
         return ok(queue.filter((x) => x.update_id >= offset));
       }
       case 'sendMessage': {
+        if (busyOnce) {
+          busyOnce = false;
+          return new Response(
+            JSON.stringify({
+              ok: false,
+              error_code: 429,
+              description: 'Too Many Requests: retry after 1',
+              parameters: { retry_after: 1 },
+            }),
+            { status: 429 },
+          );
+        }
         const id = nextMsg++;
         const reply = body.reply_markup as
           { inline_keyboard?: SentMessage['keyboard'] } | undefined;
@@ -163,12 +176,17 @@ export function createFakeTelegram(opts: { token?: string; pollWaitMs?: number }
       return polls;
     },
     /** A text message from a user. */
-    say(text: string, from: TgUser = FAKE_OWNER) {
-      push({ message: msg(from, { text }) });
+    say(text: string, from: TgUser = FAKE_OWNER, secondsAgo = 0) {
+      const date = Math.floor(Date.now() / 1000) - secondsAgo;
+      push({ message: msg(from, { text, date }) });
     },
     /** A text message in a group chat (the bot must refuse it). */
     group(text: string, from: TgUser = FAKE_OWNER) {
       push({ message: { ...msg(from, { text }), chat: { id: -100123, type: 'group' } } });
+    },
+    /** The next message is refused once with "too many requests". */
+    busy() {
+      busyOnce = true;
     },
     /** Taps an inline button. */
     tap(data: string, messageId: number, from: TgUser = FAKE_OWNER) {

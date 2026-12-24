@@ -3,6 +3,7 @@
 
 pub mod client;
 pub mod images;
+pub mod lock;
 pub mod props;
 pub mod types;
 
@@ -440,6 +441,7 @@ impl Notion {
             tasks: Option<Vec<Box<RawValue>>>,
             projects: Vec<Value>,
             links: Vec<Value>,
+            locked_option_ids: Vec<String>,
             filter: Option<TaskFilter>,
             related: Vec<Box<RawValue>>,
             related_schemas: serde_json::Map<String, Value>,
@@ -456,6 +458,7 @@ impl Notion {
             tasks: Some(vec![]),
             projects: vec![],
             links: vec![],
+            locked_option_ids: vec![],
             filter: None,
             related: vec![],
             related_schemas: Default::default(),
@@ -477,6 +480,10 @@ impl Notion {
             if let Some((schema, synced)) = src {
                 out.schema = serde_json::from_str(&schema).unwrap_or(json!([]));
                 out.synced_at = synced;
+            }
+            let names = lock::names(core);
+            if !names.is_empty() {
+                out.locked_option_ids = lock::option_ids(&names, &Self::cached_schema(core, &ds)?.unwrap_or_default());
             }
             out.projects = Self::pages_of(core, mapping.projects.as_deref())?
                 .into_iter()
@@ -536,6 +543,11 @@ impl Notion {
                 return Err(TasksError::bad(crate::i18n::t("This option does not exist in Notion", "ตัวเลือกนี้ไม่มีใน Notion")));
             }
         }
+        if let PropValue::Status { option: Some(o) } | PropValue::Select { option: Some(o) } = &value {
+            let name = meta.options.iter().flatten().find(|x| x.id == o.id).map_or(o.name.as_str(), |x| x.name.as_str());
+            Self::settable(core, name)?;
+        }
+        self.unlocked(core, page_id).await?;
         let enc = encode_prop(&value).ok_or_else(|| TasksError::bad(crate::i18n::t("This property cannot be edited", "property นี้แก้ไม่ได้")))?;
         let mut properties = serde_json::Map::new();
         properties.insert(prop_id.to_string(), enc);
@@ -557,6 +569,7 @@ impl Notion {
             let meta = schema.iter().find(|p| &p.id == sid);
             let o = meta.and_then(|meta| meta.options.iter().flatten().find(|x| x.id == oid));
             let (Some(meta), Some(o)) = (meta, o) else { return Err(TasksError::bad(crate::i18n::t("Status not found", "ไม่พบสถานะนี้"))) };
+            Self::settable(core, &o.name)?;
             let v = if meta.kind == "select" {
                 PropValue::Select { option: Some(o.clone()) }
             } else {
@@ -603,7 +616,7 @@ impl Notion {
         Ok(Response::raw(200, mime, None, &bytes))
     }
 
-    async fn comments(&self, core: &Core, page_id: &str) -> R<Value> {
+    pub(crate) async fn comments(&self, core: &Core, page_id: &str) -> R<Value> {
         check_id(page_id)?;
         let r = self.call(core, Method::GET, &format!("/v1/comments?block_id={page_id}&page_size=100"), None).await?;
         let list: Vec<Value> = r["results"]
@@ -626,6 +639,7 @@ impl Notion {
 
     async fn add_comment(&self, core: &Core, page_id: &str, text: &str) -> R<Value> {
         check_id(page_id)?;
+        self.unlocked(core, page_id).await?;
         let text: String = text.chars().take(2000).collect();
         self.call(
             core,
@@ -645,6 +659,7 @@ impl Notion {
     pub async fn start(&self, core: &Arc<Core>, page_id: &str, project_id: i64) -> R<Value> {
         let m = Self::mapping(core).ok_or_else(|| TasksError(409, crate::i18n::t("No tasks database selected yet", "ยังไม่ได้เลือก database ของงาน").into()))?;
         let (task, _) = Self::cached_task(core, page_id)?;
+        self.unlocked(core, page_id).await?;
         let project = crate::claude::Claude::project(core, project_id).map_err(|e| TasksError(e.0, e.1))?;
         // Before the branch or the Notion status change: a Claude Code too old to start would
         // otherwise leave the task "In progress" with no session.

@@ -71,6 +71,11 @@ pub fn day_of(t: Timestamp) -> String {
     to_local(t).date().to_string()
 }
 
+/// The local time of day of an instant, "HH:MM".
+pub fn hm_of(t: Timestamp) -> String {
+    to_local(t).strftime("%H:%M").to_string()
+}
+
 /// `ms` later (earlier when negative), stopping at the ends of the calendar.
 pub fn plus_ms(t: Timestamp, ms: i64) -> Timestamp {
     t.checked_add(SignedDuration::from_millis(ms)).unwrap_or(if ms < 0 { Timestamp::MIN } else { Timestamp::MAX })

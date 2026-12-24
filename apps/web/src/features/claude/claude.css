@@ -256,6 +256,63 @@
 .tool-denied .tool-h {
   color: var(--red);
 }
+/* Tool calls in a row: one quiet line, and a list of cards when it is open. */
+.tools {
+  margin-top: 8px;
+}
+.tools-h {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 3px 0;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+}
+.tools-h::-webkit-details-marker {
+  display: none;
+}
+.tools-h:hover {
+  color: var(--text);
+}
+.tools-h > * {
+  flex: none;
+}
+.tools-h > .tools-t,
+.tools-h > .tool-s {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tools-h > svg {
+  transition: transform 0.12s;
+}
+.tools[open] > .tools-h > svg {
+  transform: rotate(90deg);
+}
+.tools[open] > .tools-h > .tool-undo {
+  display: none;
+}
+.tools-h > .down {
+  color: var(--red);
+}
+.tools-b {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  margin-top: 4px;
+}
+.tools-b .tool {
+  border: 0;
+  border-radius: 0;
+  margin: 0;
+}
+.tools-b .tool + .tool {
+  border-top: 1px solid var(--border);
+}
 .tool-tag {
   margin-left: auto;
   flex: none;
@@ -538,6 +595,14 @@
   border-radius: 12px;
   background: var(--panel2);
   padding: 10px 12px;
+}
+/* White paper to write on; the grey panel made the light theme hard to read. */
+[data-theme='light'] .composer-box {
+  background: var(--panel);
+}
+.composer-box textarea::placeholder {
+  color: var(--faint);
+  opacity: 1;
 }
 .composer-attach ~ .seg {
   margin-right: auto;

@@ -142,6 +142,59 @@ async function models(sdk: ClaudeSdk, p: Json) {
   }
 }
 
+/** Longest wait for one text (the core gives up a little later). */
+const TEXT_MS = 120_000;
+
+/**
+ * One answer to one prompt, about text DevHub collected (the daily report). Others can write in
+ * that text, so Claude gets nothing to act with: no tools, no MCP servers, no settings, no saved
+ * session, and a hook that refuses any tool call all the same.
+ */
+async function text(sdk: ClaudeSdk, p: Json) {
+  const o = (p.options ?? {}) as { cwd: string; apiKey?: string; claudePath?: string };
+  const refuse: HookCallback = async () => ({
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'deny',
+      permissionDecisionReason: 'no tools here',
+    },
+  });
+  const input = new InputQueue();
+  const q = sdk.query({
+    prompt: input,
+    options: {
+      ...common(o),
+      settingSources: [],
+      tools: [],
+      mcpServers: {},
+      strictMcpConfig: true,
+      persistSession: false,
+      maxTurns: 1,
+      model: String(p.model),
+      permissionMode: 'default',
+      canUseTool: async () => ({ behavior: 'deny', message: 'no tools here' }),
+      hooks: { PreToolUse: [{ hooks: [refuse], onFailure: 'block' }] },
+      systemPrompt: String(p.system),
+    },
+  });
+  const timer = setTimeout(() => q.close(), TEXT_MS);
+  try {
+    input.push(userMessage(String(p.prompt), null));
+    for await (const m of q) {
+      if (m.type !== 'result') continue;
+      if (m.subtype === 'success' && !m.is_error) return m.result;
+      throw new Error(m.subtype === 'success' ? m.result : m.subtype);
+    }
+    throw new Error('no answer');
+  } catch (err) {
+    throw new Error(friendly(err instanceof Error ? err.message : String(err)), { cause: err });
+  } finally {
+    clearTimeout(timer);
+    input.end();
+    q.close();
+  }
+}
+
 /** Options shared by runs and the model list: same folder, settings, login and binary. */
 const common = (o: { cwd: string; apiKey?: string; claudePath?: string }): Options => ({
   cwd: o.cwd,
@@ -283,6 +336,8 @@ async function call(sdk: ClaudeSdk, method: string, p: Json): Promise<unknown> {
       if (!MODES.has(mode)) throw new Error('permission mode not allowed');
       return live(p).q.setPermissionMode(mode);
     }
+    case 'text':
+      return text(sdk, p);
     case 'models':
       return models(sdk, p);
     case 'setModel': {

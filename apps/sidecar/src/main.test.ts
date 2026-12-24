@@ -88,4 +88,20 @@ describe('claude sidecar', () => {
     const bad = await s.call('setModel', { runId: 'r1', model: 'nope' });
     expect(String(bad.error)).toContain('not found');
   }, 20_000);
+
+  it('writes one text without tools or settings, and says why it could not', async () => {
+    const s = start();
+    await s.next((m) => m.event === 'ready');
+    const ask = (notes: string) =>
+      s.call('text', {
+        options: { cwd: tmpdir() },
+        system: 'Sum up',
+        model: 'sonnet',
+        prompt: JSON.stringify([{ n: 1, notes }]),
+      });
+    const r = String((await ask('a note')).result);
+    expect(r).toContain('Problem of 1');
+    expect(r).not.toContain('WITH TOOLS');
+    expect((await ask('FAIL')).error).toBe('usage limit reached');
+  });
 });

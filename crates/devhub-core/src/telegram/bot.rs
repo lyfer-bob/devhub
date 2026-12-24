@@ -28,11 +28,16 @@ use crate::{Body, Core, Request, Response};
 
 const PROGRESS_EVERY: Duration = Duration::from_millis(2500);
 const SAFE_MODES: [&str; 3] = ["default", "acceptEdits", "plan"];
+/// A message that changes something is not acted on when it arrives later than this (the computer
+/// was off or asleep): by then the user no longer expects it.
+const STALE_AFTER_S: i64 = 10 * 60;
 const CALLBACK_TTL: Duration = Duration::from_secs(24 * 3600);
 
 pub struct Incoming {
     pub chat_id: i64,
     pub text: String,
+    /// When it was sent (Unix seconds), if Telegram said so.
+    pub sent: Option<i64>,
 }
 
 #[derive(Clone, Debug)]
@@ -190,7 +195,18 @@ async fn fail(core: &Arc<Core>, chat: i64, text: &str) -> Result<Outcome, String
 // --- messages ----------------------------------------------------------------------------------
 
 pub async fn handle(core: &Arc<Core>, m: &Incoming) -> Result<Outcome, String> {
-    let Some(c) = parse_command(&m.text) else {
+    let command = parse_command(&m.text);
+    let acts = command.as_ref().is_none_or(|c| matches!(c.cmd.as_str(), "/claude" | "/resume" | "/task"));
+    let now_s = jiff::Timestamp::now().as_second();
+    if let Some(at) = m.sent.filter(|at| acts && now_s - at > STALE_AFTER_S) {
+        let ago = relative_time(at, now_s);
+        reply(core, m.chat_id, &crate::tr!(
+            "⏰ Not done: this message was sent while DevHub was off ({ago}). Send it again if you still want it.",
+            "⏰ ไม่ได้ทำ: ข้อความนี้ส่งมาตอน DevHub ปิดอยู่ ({ago}) ถ้ายังต้องการ ให้ส่งใหม่อีกครั้ง"
+        ), None).await?;
+        return Ok(Outcome { result: "denied", detail: i18n::t("arrived too late", "มาถึงช้าเกินไป").into() });
+    }
+    let Some(c) = command else {
         // Plain text continues the last Claude run started from Telegram.
         let run_id = core.telegram.bot.lock().unwrap().last_run.get(&m.chat_id).cloned();
         let run = run_id.and_then(|id| core.claude.list_runs().into_iter().find(|r| r["id"] == json!(id)));
@@ -408,7 +424,7 @@ async fn hours(core: &Arc<Core>, chat: i64) -> Result<Outcome, String> {
     let month = dates::now_local().strftime("%Y-%m").to_string();
     let r = async {
         let ts = get(core, &format!("/dashboard/timesheet?month={month}")).await?;
-        let pts = get(core, "/dashboard/points").await?;
+        let pts = crate::dashboard::my_points(core, 0).await?;
         Ok::<_, String>((ts, pts))
     }
     .await;
@@ -954,6 +970,10 @@ async fn on_run(core: &Arc<Core>, run: &Value) {
     }
     if prev == state || !matches!(state.as_str(), "idle" | "ended" | "error") {
         return;
+    }
+    // A run that is over is never continued: drop its texts.
+    if state != "idle" {
+        tg.bot.lock().unwrap().runs.remove(&run_id);
     }
     if state == "error" {
         let err = run["error"].as_str().unwrap_or("");

@@ -209,12 +209,22 @@ table.t tr:hover td{background:var(--panel2)}
 .cl-logo{width:20px;height:20px;border-radius:6px;background:#d97757;display:grid;place-items:center;color:#fff;font-size:var(--fs-xs)}
 .tool{border:1px solid var(--border);border-radius:8px;background:var(--panel2);margin-top:8px;overflow:hidden}
 .tool-h{display:flex;align-items:center;gap:8px;padding:7px 10px;font-size:var(--fs-sm);color:var(--muted)}
+.tools{margin-top:8px}
+.tools-h{display:inline-flex;align-items:center;gap:8px;max-width:100%;padding:3px 0;color:var(--muted);cursor:pointer;list-style:none}
+.tools-h::-webkit-details-marker{display:none}
+.tools-h:hover{color:var(--text)}
+.tools[open]>.tools-h>.chev{transform:rotate(90deg)}
+.tools-b{border:1px solid var(--border);border-radius:8px;overflow:hidden;margin-top:4px}
+.tools-b .tool{border:0;border-radius:0;margin:0}
+.tools-b .tool+.tool{border-top:1px solid var(--border)}
 .tool-h b{color:var(--text);font-weight:500}
 .approve{border:1px solid var(--yellow);border-radius:10px;overflow:hidden;margin-top:10px;background:var(--panel)}
 .approve-h{background:var(--yellow-soft);padding:9px 12px;display:flex;align-items:center;gap:8px;font-weight:500}
 .approve-f{display:flex;gap:8px;padding:10px 12px;border-top:1px solid var(--border)}
 .composer{border-top:1px solid var(--border);padding:12px 16px}
 .composer-box{border:1px solid var(--border2);border-radius:12px;background:var(--panel2);padding:10px 12px}
+[data-theme="light"] .composer-box{background:var(--panel)}
+.composer-box textarea::placeholder{color:var(--faint);opacity:1}
 .composer-box textarea{width:100%;border:0;background:none;outline:none;resize:none;height:44px;font-size:var(--fs-md);line-height:1.5}
 .todo div{display:flex;gap:8px;padding:5px 0;align-items:flex-start}
 .chk{width:15px;height:15px;border-radius:4px;border:1.5px solid var(--border2);flex:none;margin-top:3px;display:grid;place-items:center;font-size:var(--fs-xs);line-height:1;color:#fff}
@@ -424,6 +434,9 @@ table.t tr:hover td{background:var(--panel2)}
 .drawer{position:fixed;top:0;right:0;bottom:0;width:min(760px,100vw);background:var(--panel);border-left:1px solid var(--border2);box-shadow:var(--shadow);z-index:51;padding:14px 48px 40px;overflow:auto}
 .drawer h2{font-size:var(--fs-2xl);line-height:1.25;margin:18px 0 14px}
 .props{display:grid;grid-template-columns:180px minmax(0,1fr);gap:8px;align-items:center;margin-bottom:18px}
+.prop-id{display:flex;align-items:center}
+.prop-copy{display:grid;place-items:center;width:28px;height:28px;margin-left:auto;border:1px solid var(--border2);border-radius:7px;background:var(--panel);color:var(--muted);cursor:pointer}
+.prop-copy:hover{background:var(--panel2);color:var(--text)}
 .mcal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:6px}
 .mcal .dh{font-size:var(--fs-xs);color:var(--muted);text-align:center}
 .mcal .c{min-height:84px;border:1px solid var(--border);border-radius:8px;padding:6px 7px;font-size:var(--fs-xs)}
@@ -449,7 +462,7 @@ table.t tr:hover td{background:var(--panel2)}
 <body>
 <div class="app">
   <aside class="sidebar">
-    <div class="brand"><div class="logo">D</div><div><b>DevHub</b><small class="num" title="DevHub version 1.1.0">v1.1.0 · local</small></div></div>
+    <div class="brand"><div class="logo">D</div><div><b>DevHub</b><small class="num" title="DevHub version 1.2.0">v1.2.0 · local</small></div></div>
     <div class="search-btn" id="openPal"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span data-i="search">Search or run…</span><span class="kbd">⌘K</span></div>
     <nav class="nav" id="nav"></nav>
     <div class="sidebar-foot">
@@ -539,6 +552,8 @@ let TASKS = [
   {id:'DEV-154', title:'Onboarding checklist', p:'A', who:'Kim', st:'todo', hrs:0, days:0, diff:2, due:'11 Dec', day:11, sprint:24}
 ];
 const ST = {todo:{n:'Not started', c:'var(--muted)'}, prog:{n:'In progress', c:'var(--blue)'}, review:{n:'Review', c:'var(--yellow)'}, done:{n:'Done', c:'var(--green)'}};
+/* DEVHUB_LOCKED_STATUSES: tasks in these are the lead's, shown read-only. */
+const LOCKED = ['done'];
 /* The person filter: one person for every page, or another one on a single page. */
 const PEOPLE = {Alex:{me:true, done:4, cap:16, days:'8 days × 2 · Holiday 1 · BD 1'}, Kim:{done:3, cap:14, days:'7 days × 2 · Leave 1 · Holiday 1 · BD 1'}, Sam:{done:4, cap:16, days:'8 days × 2 · Holiday 1 · BD 1'}};
 const WHO = {all:'Alex', pages:{}, here:false};
@@ -886,9 +901,11 @@ R.claude = () => `
     <span class="tk-kw">if</span> (n &gt; <span class="tk-num">5</span>) <span class="tk-kw">throw new</span> <span class="tk-ty">TooManyRequests</span>();
   }
 }</pre></div></div>
+        <details class="tools"><summary class="tools-h">Read login.controller.ts, wrote rate-limit.ts, ran a command <span class="up">+42</span> <span class="chev">›</span></summary><div class="tools-b">
         <div class="tool"><div class="tool-h">✓ <b>Read</b> <span class="mono">src/auth/login.controller.ts</span></div></div>
         <div class="tool"><div class="tool-h">✓ <b>Write</b> <span class="mono">src/auth/rate-limit.ts</span> <span style="margin-left:auto" class="up">+42</span></div></div>
         <div class="tool"><div class="tool-h">✓ <b>Bash</b> <span class="mono">git commit -m "feat: limit logins"</span> <button class="btn ghost sm" style="margin-left:auto" title="Puts the repo back to before this command" onclick="const u=this.textContent==='Undo';toast(u?'The repo is back to before this command':'The command is applied again');this.textContent=u?'Redo':'Undo'">Undo</button></div></div>
+        </div></details>
       </div>
       <div class="msg-a" id="askBox" style="max-width:100%;width:100%">${claudeWho}
         <div class="approve question"><div class="approve-h">❓ Claude has a question</div>
@@ -1027,7 +1044,7 @@ function renderBoard(){
   const area=document.getElementById('taskArea'), list=shownTasks();
   area.innerHTML=`<div class="board">${Object.keys(ST).map(s=>`
     <div class="col" data-s="${s}"><div class="col-h"><span class="sdot" style="background:${ST[s].c}"></span>${ST[s].n}<span class="cnt">${list.filter(t=>t.st===s).length}</span></div>
-    ${list.filter(t=>t.st===s).map(t=>`<div class="kcard" draggable="true" data-id="${t.id}">
+    ${list.filter(t=>t.st===s).map(t=>`<div class="kcard" draggable="${!LOCKED.includes(s)}" data-id="${t.id}">
       <div class="top"><span class="mono">${t.id}</span><span class="pts">Level ${t.diff}</span></div>
       <div>${t.title}</div>
       <div class="ft"><span class="tag">${PROJECTS[t.p].name}</span><span class="hint ${isLate(t)?'overdue':''}">Due ${t.due}</span></div></div>`).join('')}
@@ -1038,6 +1055,7 @@ function renderBoard(){
     c.ondragend=()=>c.classList.remove('dragging');
   });
   area.querySelectorAll('.col').forEach(col=>{
+    if(LOCKED.includes(col.dataset.s)) return;
     col.ondragover=e=>{e.preventDefault();col.classList.add('over');};
     col.ondragleave=()=>col.classList.remove('over');
     col.ondrop=e=>{e.preventDefault();col.classList.remove('over');const t=TASKS.find(x=>x.id===dragId);
@@ -1053,14 +1071,14 @@ function renderTaskCal(){
   document.getElementById('taskArea').innerHTML=`<div class="card"><div class="card-h">December 2026</div><div class="card-b">${monthGrid(d=>shownTasks().filter(t=>t.day===d).map(t=>`${t.id} ${t.title}`))}</div></div>`;
 }
 function openTask(id){
-  const t=TASKS.find(x=>x.id===id), el=document.getElementById('drawer');
+  const t=TASKS.find(x=>x.id===id), el=document.getElementById('drawer'), locked=LOCKED.includes(t.st);
   el.innerHTML=`<div class="overlay show" data-close></div><div class="drawer" role="dialog" aria-label="${t.title}"><div class="row between"><span class="hint">${PROJECTS[t.p].name}</span><div class="row"><button class="btn ghost sm" onclick="toast('Opened in Notion')">Open in Notion</button><button class="btn ghost sm" data-close aria-label="Close">✕</button></div></div>
-    <h2>${t.title}</h2><div class="props"><span class="muted">Task ID</span><span class="mono">${t.id}</span><span class="muted">Status</span><span><span class="tag" style="color:${ST[t.st].c}">● ${ST[t.st].n}</span></span><span class="muted">Assignee</span><span>Alex</span><span class="muted">Project</span><span>${PROJECTS[t.p].name}</span><span class="muted">Due</span><span class="${isLate(t)?'overdue':''}">${t.due}</span><span class="muted">Difficulty</span><span>${t.diff}</span></div><button class="btn ghost sm" onclick="const m=this.textContent.startsWith('⌄');this.nextElementSibling.hidden=!m;this.textContent=m?'⌃ Hide empty properties':'⌄ 2 more empty properties'">⌄ 2 more empty properties</button><div class="props" hidden><span class="muted">Reviewer</span><span class="muted">Empty</span><span class="muted">Release</span><span class="muted">Empty</span></div>
-    <div class="row"><select class="input" aria-label="Project folder" style="width:auto"><option>customer-portal</option><option>api-server</option><option>payment-gw</option><option>internal-tools</option></select><button class="btn primary sm" id="startBtn">${icon('play',12)}Start this task</button></div>
-    <p class="hint" style="margin-top:8px">Creates the branch, opens a Claude session with the task and updates the status in Notion</p>
-    <div class="card-h" style="padding-left:0">Comments</div><p><b>Sam</b> <span class="hint">2 h ago</span><br>Please cover the wrong-password case too.</p><input class="input" style="width:100%" placeholder="Write a comment" aria-label="Write a comment"></div>`;
+    <h2>${t.title}</h2>${locked?'<p class="hint">Only your lead changes tasks in this status, so DevHub leaves this one as it is.</p>':''}<div class="props"><span class="muted">Task ID</span><span class="prop-id"><span class="mono">${t.id}</span><button class="prop-copy" aria-label="Copy task ID" title="Copy task ID" onclick="try{navigator.clipboard.writeText('${t.id}')}catch(e){};toast('${t.id} copied')"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4V6a2 2 0 0 1 2-2h9v1"/></svg></button></span><span class="muted">Status</span><span><span class="tag" style="color:${ST[t.st].c}">● ${ST[t.st].n}</span></span><span class="muted">Assignee</span><span>Alex</span><span class="muted">Project</span><span>${PROJECTS[t.p].name}</span><span class="muted">Due</span><span class="${isLate(t)?'overdue':''}">${t.due}</span><span class="muted">Difficulty</span><span>${t.diff}</span></div><button class="btn ghost sm" onclick="const m=this.textContent.startsWith('⌄');this.nextElementSibling.hidden=!m;this.textContent=m?'⌃ Hide empty properties':'⌄ 2 more empty properties'">⌄ 2 more empty properties</button><div class="props" hidden><span class="muted">Reviewer</span><span class="muted">Empty</span><span class="muted">Release</span><span class="muted">Empty</span></div>
+    ${locked?'':`<div class="row"><select class="input" aria-label="Project folder" style="width:auto"><option>customer-portal</option><option>api-server</option><option>payment-gw</option><option>internal-tools</option></select><button class="btn primary sm" id="startBtn">${icon('play',12)}Start this task</button></div>
+    <p class="hint" style="margin-top:8px">Creates the branch, opens a Claude session with the task and updates the status in Notion</p>`}
+    <div class="card-h" style="padding-left:0">Comments</div><p><b>Sam</b> <span class="hint">2 h ago</span><br>Please cover the wrong-password case too.</p>${locked?'':'<input class="input" style="width:100%" placeholder="Write a comment" aria-label="Write a comment">'}</div>`;
   el.querySelectorAll('[data-close]').forEach(b=>b.onclick=closeTask);
-  document.getElementById('startBtn').onclick=()=>{closeTask();startTask(id);};
+  if(!locked) document.getElementById('startBtn').onclick=()=>{closeTask();startTask(id);};
 }
 function closeTask(){ document.getElementById('drawer').innerHTML=''; }
 document.addEventListener('keydown',e=>{ if(e.key==='Escape') closeTask(); });
@@ -1273,6 +1291,18 @@ R.tg = () => `
       <div class="grid g2" style="gap:12px"><div><label class="label">Allowed Telegram user</label><div class="input">Alex (ID ••••4821)</div></div><div style="align-self:end"><button class="btn sm" onclick="toast('Unpaired. Pair again with a new code')">Unpair</button></div></div>
       <div class="row"><button class="btn red sm" onclick="toast('Bot turned off. All commands from the phone will be ignored')">Turn the bot off now</button><span class="muted">Messages from other users are dropped without a reply</span></div>
     </div></div>
+    <div class="card"><div class="card-h">Daily report<span class="sub">Your tasks of the day: what was done, the problem and the fix</span></div><div class="card-b" style="display:grid;gap:10px">
+      <div class="row"><label class="row"><input type="checkbox" checked onchange="document.getElementById('tgDay').textContent=this.checked?'Next: Friday 4 December at 17:00':'Off · would go out on Friday 4 December'">Send every working day at</label><input class="input" type="time" value="17:00" aria-label="Time" style="width:110px"><select class="input" aria-label="Language of the report" style="width:96px"><option>ไทย</option><option selected>English</option></select><button class="btn sm" style="margin-left:auto" onclick="toast('Sent to Telegram')">Send now</button></div>
+      <div class="row">Work hours<input class="input" type="time" value="08:30" aria-label="Work starts at" style="width:110px">–<input class="input" type="time" value="17:00" aria-label="Work ends at" style="width:110px"></div>
+      <div class="hint">Only tasks you wrote code for in these hours are reported. Overtime that names a task is added: what you do after the report goes out comes with the next one.</div>
+      <div class="hint" id="tgDay">Next: Friday 4 December at 17:00</div>
+      <div class="hint">Claude sums up the Notion notes and your commits in plain words (about a minute). It cannot open files or run anything. Holidays and your leave are skipped.</div>
+    </div></div>
+    <div class="card"><div class="card-h">Sprint points summary<span class="sub">Only your own points, ready to forward to your lead</span></div><div class="card-b" style="display:grid;gap:10px">
+      <div class="row"><label class="row"><input type="checkbox" checked onchange="document.getElementById('tgNext').textContent=this.checked?'Next: Sprint 24, Friday 11 December at 17:00':'Off · would go out on Friday 11 December'">Send on the last working day of the sprint, at</label><input class="input" type="time" value="17:00" aria-label="Time" style="width:110px"><button class="btn sm" style="margin-left:auto" onclick="toast('Sent to Telegram')">Send now</button></div>
+      <div class="hint" id="tgNext">Next: Sprint 24, Friday 11 December at 17:00</div>
+      <div class="hint">Holidays and your leave are skipped. If the computer is off at that time, it goes out as soon as DevHub runs again.</div>
+    </div></div>
     <div class="card"><div class="card-h">Commands</div><table class="t"><tbody>
       ${[['/today',"Today's meetings + tasks in progress"],['/tasks','Tasks in progress'],['/task &lt;ID&gt; &lt;status&gt;','Change a task status in Notion'],['/hours',"This month's man-hours + sprint points"],['/git &lt;repo&gt;','Current branch, latest commit, ahead/behind'],['/claude &lt;project&gt; &lt;prompt&gt;','Run Claude Code with Allow / Deny buttons'],['/sessions','Latest Claude sessions'],['/resume &lt;id&gt; &lt;prompt&gt;','Continue an earlier session'],['/mode &lt;default|acceptEdits|plan&gt;','Change the permission mode (needs confirmation)'],['/stop','Stop the Claude run started from Telegram'],['/help','All commands']].map(([c,d])=>`<tr><td class="mono">${c}</td><td>${d}</td></tr>`).join('')}
     </tbody></table></div>
@@ -1307,7 +1337,7 @@ INIT.tg = () => {
   });
   const send=()=>{const i=document.getElementById('tgIn'); const v=i.value.trim(); if(!v) return; add('tg-me',v); i.value='';
     setTimeout(()=>{
-      if(v.startsWith('/hours')) add('tg-bot','Dec 2026 to date: 32 h\nNov 2026: 156 h (OT 4)\n\nSprint 24: 16 / 16 pt');
+      if(v.startsWith('/hours')) add('tg-bot','Dec 2026 to date: 32 h\nNov 2026: 156 h (OT 4)\n\nSprint 24: 8 / 16 pt');
       else if(v.startsWith('/today')) add('tg-bot','📅 14:00 Sprint review\n📅 16:00 1:1\n\n🔨 DEV-142 Rate limit for login API\n🔨 DEV-150 Refresh token rotation');
       else if(v.startsWith('/tasks')) add('tg-bot',TASKS.filter(t=>t.who==='Alex').filter(t=>t.st==='prog'||t.st==='review').map(t=>`${t.id} · ${ST[t.st].n}\n${t.title}`).join('\n\n'));
       else add('tg-bot','In this demo try /today, /tasks or /hours');

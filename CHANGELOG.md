@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.2.0 — 2026-12-24
+
+- **Sprint points on your phone**: turn it on on the Telegram page and the bot sends you your own
+  points at 17:00 (or a time you pick) on your last working day of each sprint, ready to forward to
+  your lead. Holidays and leave are skipped; if the computer was off, it is sent when DevHub runs
+  again. **Send now** sends the points so far.
+- **Daily report on your phone**: turn it on on the Telegram page and the bot sends what you did at
+  17:00 (or a time you pick) on every working day: each task's ID and title, what was done, the
+  problem and how it was solved, in plain Thai or English. Claude writes it from the task's Notion
+  page and your commits, with your own Claude login; a problem nobody noted is not made up.
+  Only tasks you wrote code for in your **work hours** are in it (08:30–17:00, or the hours you set
+  there), plus overtime that names a task. New statuses, documents and evening work stay out.
+  Each task has headings with short points: done, problem, solution. No test counts or side work.
+- **Claude: a tidier chat.** Tool calls in a row are one line, "Edited 7 files, ran 4 commands
+  +376 −34". Click it to see them, click one to see its details. Find still looks inside.
+- **Tasks only your lead may change**: name the statuses in `DEVHUB_LOCKED_STATUSES` in the settings
+  file (e.g. Ready to Deploy). DevHub, and Claude in DevHub, change nothing on those tasks, move no
+  task there, and leave them out of the daily report.
+- **Company holidays of your own**: `DEVHUB_HOLIDAYS` in the settings file holds the holidays your
+  Notion database does not have yet, so points, timesheet and Telegram skip them already.
+- **Telegram, safer**: `/claude`, `/resume`, `/task` and replies to Claude that were sent while
+  DevHub was off are no longer carried out when it starts later. The bot tells you to send them again.
+- **Fixed**: the Tasks page kept showing "Could not reach Notion" from an earlier sync while a new
+  one was already running.
+- **Copy a task ID**: a button on the Task ID row of an open task copies it, like in Notion.
+- **Fixed**: the message box on the Claude page is white in the light theme and its hint is darker.
+- **Fixed**: the cost of a Claude session grew far too high, because each time you continued the
+  session its earlier cost was added again. A session that shows a wrong cost corrects itself at its
+  next reply.
+- **Fixed**: an approval request was lost when Telegram was busy, and `/hours` could count
+  colleagues' tasks in your points.
+
 ## 1.1.0 — 2026-12-24
 
 - **See one person's work**: pick a person in the top bar and Home, Tasks, the dashboard overview and

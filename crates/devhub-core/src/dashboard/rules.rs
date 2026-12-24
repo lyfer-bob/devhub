@@ -78,6 +78,8 @@ pub struct Leave {
 pub struct Ot {
     pub hours: f64,
     pub page_id: Option<String>,
+    /// The user's rows that name a task: (task page, hours).
+    pub tasks: Vec<(String, f64)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -923,6 +925,7 @@ mod tests {
             Some(Ot {
                 hours: h,
                 page_id: p.map(str::to_string),
+                ..Default::default()
             })
         };
         let d = day(
@@ -1071,6 +1074,7 @@ mod tests {
                     input.ot = Some(Ot {
                         hours: 4.0,
                         page_id: Some("c".into()),
+                        ..Default::default()
                     })
                 }
                 _ => {}

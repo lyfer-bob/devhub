@@ -36,12 +36,13 @@ export function usageText(u: ClaudeUsage) {
   return u.costUsd ? `${used} · ~$${u.costUsd.toFixed(2)}` : used;
 }
 
+/** A session's history plus the run going on in it. The run's cost already covers the whole session. */
 export function sumUsage(a: ClaudeUsage, b: ClaudeUsage): ClaudeUsage {
   return {
     inputTokens: a.inputTokens + b.inputTokens,
     outputTokens: a.outputTokens + b.outputTokens,
     cacheReadTokens: a.cacheReadTokens + b.cacheReadTokens,
-    costUsd: a.costUsd === null && b.costUsd === null ? null : (a.costUsd ?? 0) + (b.costUsd ?? 0),
+    costUsd: b.costUsd || a.costUsd,
   };
 }
 

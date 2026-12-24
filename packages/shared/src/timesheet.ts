@@ -133,6 +133,10 @@ export const PointsResponse = z.object({
   wholeTeam: z.boolean(),
   sprint: Sprint,
   isCurrent: z.boolean(),
+  /** The last day of the sprint this person works; null when they work on none. */
+  lastWorkDay: z.string().nullable(),
+  /** Plain text to pass on to the lead: total, one line per task, Break Down days. */
+  summary: z.string(),
   tasks: z.array(
     z.object({
       pageId: z.string(),

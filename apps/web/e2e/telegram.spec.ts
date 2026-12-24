@@ -57,6 +57,57 @@ test('connect the bot, pair with the code, then use it from the phone', async ({
   expect(sent.some((m) => m.text.startsWith('DevHub commands'))).toBe(true);
 });
 
+test('the sprint summary is off at first; the switch and the time are kept', async ({ page }) => {
+  await open(page, '/telegram');
+  const card = page.getByTestId('tg-summary');
+  const on = card.getByRole('checkbox');
+  await expect(on).not.toBeChecked();
+  await expect(card.getByLabel('Time')).toHaveValue('17:00');
+  await on.click();
+  await expect(on).toBeChecked();
+  await card.getByLabel('Time').fill('16:30');
+  const saved = page.waitForResponse((r) => r.url().endsWith('/telegram/summary') && r.ok());
+  await card.getByLabel('Time').blur();
+  await saved;
+  await page.reload();
+  await expect(card.getByLabel('Time')).toHaveValue('16:30');
+  await expect(on).toBeChecked();
+  await on.click();
+  await expect(on).not.toBeChecked();
+});
+
+test('the daily report: switch, time and language are kept', async ({ page }) => {
+  await open(page, '/telegram');
+  const card = page.getByTestId('tg-daily');
+  const on = card.getByRole('checkbox');
+  await expect(on).not.toBeChecked();
+  await on.click();
+  await expect(on).toBeChecked();
+  const lang = card.getByLabel('Language of the report');
+  const saved = page.waitForResponse((r) => r.url().endsWith('/telegram/daily') && r.ok());
+  await lang.selectOption('th');
+  await saved;
+  // Work hours: kept, and never the wrong way round.
+  const ends = card.getByLabel('Work ends at');
+  await expect(card.getByLabel('Work starts at')).toHaveValue('08:30');
+  await expect(ends).toHaveValue('17:00');
+  await ends.fill('08:00');
+  await ends.blur();
+  await expect(page.getByText('Work must start before it ends')).toBeVisible();
+  await expect(ends).toHaveValue('17:00');
+  const good = page.waitForResponse((r) => r.url().endsWith('/telegram/daily') && r.ok());
+  await ends.fill('18:00');
+  await ends.blur();
+  await good;
+  await expect(card).toContainText('It goes out before work ends');
+  await page.reload();
+  await expect(ends).toHaveValue('18:00');
+  await expect(lang).toHaveValue('th');
+  await expect(on).toBeChecked();
+  await on.click();
+  await expect(on).not.toBeChecked();
+});
+
 test('kill switch turns the bot off and on', async ({ page, request }) => {
   await open(page, '/telegram');
   const conn = page.getByTestId('tg-connection');

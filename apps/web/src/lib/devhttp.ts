@@ -10,6 +10,7 @@ import {
   WS_PATH,
   WS_PROTOCOL,
 } from '@devhub/shared';
+import { queryClient, qk } from './query';
 import { getSessionToken } from './session';
 import { useServerStatus } from '../stores/server';
 
@@ -53,6 +54,8 @@ export function connectSocket(onEvent: (ev: ServerEvent) => void) {
   ws.onopen = () => {
     retry = 0;
     useServerStatus.getState().set('online');
+    // What changed before the socket was open was never told.
+    void queryClient.invalidateQueries({ queryKey: qk.connections });
   };
   ws.onmessage = (e) => {
     try {

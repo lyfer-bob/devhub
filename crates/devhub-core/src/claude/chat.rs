@@ -44,6 +44,45 @@ pub fn shrink_input(input: &Value, keep_full: bool) -> Value {
     Value::Object(out)
 }
 
+/// Lines an edit adds and removes; `None` for a tool that changes no file. Counted on the whole
+/// text, which the row does not keep. A `Write` does not say what was there before.
+fn changed_lines(name: &str, input: &Value) -> Option<[usize; 2]> {
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let edit = |v: &Value| line_diff(&text(v, "old_string"), &text(v, "new_string"));
+    match name {
+        "Edit" => Some(edit(input)),
+        "MultiEdit" => Some(input.get("edits")?.as_array()?.iter().map(edit).fold([0, 0], |a, b| [a[0] + b[0], a[1] + b[1]])),
+        "Write" => Some([text(input, "content").lines().count(), 0]),
+        _ => None,
+    }
+}
+
+/// `[added, removed]`: the lines outside the longest common run of lines.
+fn line_diff(old: &str, new: &str) -> [usize; 2] {
+    let (mut a, mut b): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    while !a.is_empty() && a.last() == b.last() {
+        a.pop();
+        b.pop();
+    }
+    let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let (a, b) = (&a[same..], &b[same..]);
+    // Huge replacements count as all new: comparing every pair of lines would take too long.
+    if a.len().saturating_mul(b.len()) > 250_000 {
+        return [b.len(), a.len()];
+    }
+    let mut row = vec![0usize; b.len() + 1];
+    for x in a {
+        let mut diag = 0;
+        for (j, y) in b.iter().enumerate() {
+            let up = row[j + 1];
+            row[j + 1] = if x == y { diag + 1 } else { up.max(row[j]) };
+            diag = up;
+        }
+    }
+    let common = row[b.len()];
+    [b.len() - common, a.len() - common]
+}
+
 fn tool_result_text(c: &Value) -> String {
     match c {
         Value::String(s) => s.clone(),
@@ -188,6 +227,9 @@ impl ChatBuilder {
                         "input": input,
                         "status": prev.as_ref().map(|p| p["status"].clone()).unwrap_or(json!("running")),
                     });
+                    if let Some(n) = changed_lines(&name, b.get("input").unwrap_or(&Value::Null)) {
+                        row["lines"] = json!(n);
+                    }
                     if let Some(r) = prev.as_ref().and_then(|p| p.get("result")).and_then(Value::as_str).filter(|r| !r.is_empty()) {
                         row["result"] = json!(r);
                     }
@@ -222,14 +264,18 @@ impl ChatBuilder {
                     } else {
                         "ok"
                     };
-                    out.push(self.upsert(json!({
+                    let mut row = json!({
                         "kind": "tool",
                         "id": id,
                         "name": prev.as_ref().map(|p| p["name"].clone()).unwrap_or(json!("tool")),
                         "input": prev.as_ref().map(|p| p["input"].clone()).unwrap_or(json!({})),
                         "status": status,
                         "result": short(&text, TOOL_TEXT),
-                    })));
+                    });
+                    if let Some(n) = prev.as_ref().and_then(|p| p.get("lines")) {
+                        row["lines"] = n.clone();
+                    }
+                    out.push(self.upsert(row));
                 }
                 Some("text") => {
                     if let Some(t) = b.get("text").and_then(Value::as_str) {
@@ -330,6 +376,26 @@ mod tests {
         assert_eq!(items[2]["result"], "line1");
         assert_eq!(items[2]["name"], "Read");
         assert_eq!(usage.json(), json!({ "inputTokens": 13, "outputTokens": 7, "cacheReadTokens": 7, "costUsd": null }));
+    }
+
+    #[test]
+    fn edits_count_their_lines() {
+        assert_eq!(line_diff("a\nb\nc", "a\nx\ny\nc"), [2, 1]);
+        assert_eq!(line_diff("a\nb\nc\nd", "b\nz\nd"), [1, 2]);
+        assert_eq!(line_diff("", "a\nb"), [2, 0]);
+        assert_eq!(line_diff("same", "same"), [0, 0]);
+        let many = |p: &str| (0..2000).map(|i| format!("{p}{i}\n")).collect::<String>();
+        assert_eq!(line_diff(&many("a"), &many("b")), [2000, 2000]);
+        let e = json!({ "old_string": "a", "new_string": "b\nc" });
+        assert_eq!(changed_lines("MultiEdit", &json!({ "edits": [e, e, 5] })), Some([4, 2]));
+        for (name, input) in [("MultiEdit", json!({ "edits": 5 })), ("Bash", e.clone())] {
+            assert_eq!(changed_lines(name, &input), None);
+        }
+        // More text than the row keeps, and still there after the result.
+        let mut b = ChatBuilder::default();
+        b.assistant(&json!({ "id": "m", "content": [{ "type": "tool_use", "id": "w", "name": "Write", "input": { "file_path": "a", "content": many("a") } }] }), "f");
+        b.user(&json!({ "content": [{ "type": "tool_result", "tool_use_id": "w", "content": "ok" }] }), "u", true);
+        assert_eq!((&b.get("w").unwrap()["lines"], &b.get("w").unwrap()["status"]), (&json!([2000, 0]), &json!("ok")));
     }
 
     #[test]

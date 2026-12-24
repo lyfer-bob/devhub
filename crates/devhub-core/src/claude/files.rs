@@ -77,9 +77,44 @@ pub fn prompt_days(transcript: &str) -> std::collections::BTreeSet<String> {
     days
 }
 
+/// When which file below `root` was edited in this transcript (paths relative to the project, also
+/// for one of its worktrees).
+pub fn edits(transcript: &str, root: &str) -> Vec<(jiff::Timestamp, String)> {
+    use serde_json::Value;
+    let root = root.replace('\\', "/");
+    let mut out = vec![];
+    for line in transcript.lines().filter(|l| l.contains("\"tool_use\"")) {
+        let Ok(e) = serde_json::from_str::<Value>(line) else { continue };
+        let Some(at) = e["timestamp"].as_str().and_then(crate::dates::parse_instant).filter(|_| e["type"] == "assistant") else { continue };
+        for p in e["message"]["content"].as_array().into_iter().flatten() {
+            if p["type"] != "tool_use" || !matches!(p["name"].as_str(), Some("Edit" | "MultiEdit" | "Write" | "NotebookEdit")) {
+                continue;
+            }
+            let path = p["input"]["file_path"].as_str().or(p["input"]["notebook_path"].as_str()).unwrap_or("").replace('\\', "/");
+            let Some(rel) = path.strip_prefix(root.trim_end_matches('/')).and_then(|r| r.strip_prefix('/')) else { continue };
+            let rel = rel.strip_prefix(".claude/worktrees/").and_then(|r| r.split_once('/')).map_or(rel, |r| r.1);
+            out.push((at, rel.to_string()));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edits_of_files_in_the_project() {
+        let line = |tool: &str, path: &str| {
+            serde_json::json!({ "type": "assistant", "timestamp": "2026-12-04T03:00:00.000Z",
+                "message": { "content": [{ "type": "tool_use", "name": tool, "input": { "file_path": path } }] } })
+            .to_string()
+        };
+        let t = [line("Edit", "/p/app/src/a.ts"), line("Write", "/p/app/.claude/worktrees/x/src/b.ts"), line("Read", "/p/app/c.ts"),
+            line("Write", "/tmp/script.py"), line("Edit", "/p/app2/d.ts")].join("\n");
+        let got: Vec<String> = edits(&t, "/p/app").into_iter().map(|e| e.1).collect();
+        assert_eq!(got, ["src/a.ts", "src/b.ts"]);
+    }
 
     #[test]
     fn days_with_a_typed_prompt_only() {

@@ -24,6 +24,7 @@ const execFileP = promisify(execFile);
 //   "bash <command>"                Bash tool
 //   "slow <command>"                Bash that runs until the turn is interrupted
 //   "background <command>"          Bash that goes on after the turn, until it is stopped
+//   "notion <tool> <json>"          A tool of the Notion MCP server
 //   "read <file>"                   Read tool (auto-allowed, but hooks still run)
 //   "plan"                          TodoWrite with three steps
 //   "ask" / "ask many" / "ask long" AskUserQuestion (asks the user in every mode, as the real one)
@@ -38,6 +39,7 @@ interface FakeSession {
   createdAt: number;
   lastModified: number;
   entries: SessionMessage[];
+  cost?: number;
 }
 
 const uuidFrom = (s: string) => {
@@ -153,10 +155,39 @@ export function createFakeSdk(opts: { seedTerminalSession?: boolean } = {}) {
       return { sessionId: nid };
     },
     query({ prompt, options }) {
+      if (typeof options.systemPrompt === 'string') return fakeText(prompt, options);
       return fakeQuery(prompt, options, sessions, () => ++costSeq);
     },
   };
   return sdk;
+}
+
+/** One-shot texts (the daily report): one entry per task of the prompt; "FAIL" in it fails. */
+function fakeText(prompt: AsyncIterable<SDKUserMessage>, options: Options): QueryLike {
+  async function* run() {
+    for await (const m of prompt) {
+      const text = String(m.message.content);
+      const bare = String(options.tools) === '' && options.settingSources?.length === 0;
+      const tasks = JSON.parse(text.slice(text.indexOf('['))) as { n: number; notes: string }[];
+      const result = JSON.stringify(
+        tasks.map(({ n, notes }) => ({
+          n,
+          did: `Work on ${n}${bare ? '' : ' WITH TOOLS'}`,
+          problem: notes ? `Problem of ${n}` : null,
+          solution: notes ? `Fix of ${n}` : null,
+        })),
+      );
+      const bad = text.includes('FAIL');
+      yield {
+        type: 'result',
+        subtype: 'success',
+        is_error: bad,
+        result: bad ? 'usage limit reached' : `Here it is:\n${result}`,
+      } as unknown as SDKMessage;
+      return;
+    }
+  }
+  return { [Symbol.asyncIterator]: run, close() {} } as unknown as QueryLike;
 }
 
 function fakeQuery(
@@ -194,9 +225,12 @@ function fakeQuery(
       createdAt: Date.now(),
       lastModified: Date.now(),
       entries: base ? base.entries.map((e) => ({ ...e, session_id: sid })) : [],
+      cost: base?.cost ?? 0,
     });
   }
   const session = sessions.get(sid)!;
+  // Like the real SDK: a resumed session's total includes what it cost before.
+  total = session.cost ?? 0;
   const record = (type: 'user' | 'assistant', message: unknown) => {
     session.entries.push({
       type,
@@ -420,6 +454,7 @@ function fakeQuery(
         } as unknown as SDKMessage;
       }
       total += 0.01 * nextCost();
+      session.cost = total;
       yield {
         type: 'result',
         subtype: 'success',
@@ -585,6 +620,13 @@ function toolFor(text: string): FakeTool | null {
       exec: async () => ({ content: '', is_error: false }),
     };
   }
+  m = /^notion (\S+) (\{.*\})$/s.exec(text);
+  if (m)
+    return {
+      name: `mcp__notion__${m[1]}`,
+      input: JSON.parse(m[2]!) as Record<string, unknown>,
+      exec: async () => ({ content: '(fake) done', is_error: false }),
+    };
   m = /^read (\S+)$/.exec(text);
   if (m) {
     const file = m[1]!;

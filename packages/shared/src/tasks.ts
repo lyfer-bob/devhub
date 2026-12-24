@@ -115,6 +115,8 @@ export const TaskBoard = z.object({
   /** Pages of the Projects data source (id → title), for relation pickers and labels. */
   projects: z.array(z.object({ id: z.string(), title: z.string() })),
   links: z.array(TaskLink),
+  /** Statuses only the lead may set or change: DevHub leaves those tasks alone. */
+  lockedOptionIds: z.array(z.string()).default([]),
   /** Saved filter for the Tasks page (like a Notion view). */
   filter: TaskFilter.nullable().default(null),
   /** Pages that filtered relations point at (e.g. sprints), for "Sprint: Current". */

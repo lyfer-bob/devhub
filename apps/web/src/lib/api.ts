@@ -60,6 +60,8 @@ import {
   TimesheetResponse,
   type TimesheetTask,
   type TsRecord,
+  DailyReport,
+  SprintSummary,
   TelegramState,
   TgLogEntry,
 } from '@devhub/shared';
@@ -382,6 +384,14 @@ export const api = {
     setEnabled: (enabled: boolean) =>
       request(TelegramState, '/telegram/enabled', { method: 'PUT', body: { enabled } }),
     log: (limit = 100) => request(z.array(TgLogEntry), `/telegram/log?limit=${limit}`),
+    summary: () => request(SprintSummary, '/telegram/summary'),
+    setSummary: (s: { on: boolean; time: string }) =>
+      request(SprintSummary, '/telegram/summary', { method: 'PUT', body: s }),
+    sendSummary: () => request(Ok, '/telegram/summary/send', { method: 'POST' }),
+    daily: () => request(DailyReport, '/telegram/daily'),
+    setDaily: (s: Pick<DailyReport, 'on' | 'time' | 'from' | 'to' | 'lang'>) =>
+      request(DailyReport, '/telegram/daily', { method: 'PUT', body: s }),
+    sendDaily: () => request(Ok, '/telegram/daily/send', { method: 'POST' }),
   },
 
   // Tasks from Notion

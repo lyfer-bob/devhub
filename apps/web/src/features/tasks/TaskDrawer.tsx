@@ -17,7 +17,7 @@ import { queryClient } from '../../lib/query';
 import { toast } from '../../stores/toast';
 import { errMsg } from '../claude/util';
 import { useClaude } from '../claude/store';
-import { fields, isDone, knownPeople, safeNotionUrl, statusMeta } from './model';
+import { fields, isDone, isLocked, knownPeople, safeNotionUrl, statusMeta } from './model';
 import { PropEditor } from './PropEditor';
 import { editProp, tk } from './queries';
 import { TaskRelated } from './links';
@@ -87,7 +87,7 @@ function isEmpty(v: PropValue | undefined): boolean {
   return !propText(v);
 }
 
-function Comments({ pageId }: { pageId: string }) {
+function Comments({ pageId, locked }: { pageId: string; locked: boolean }) {
   const key = ['tasks', 'comments', pageId];
   const q = useQuery({ queryKey: key, queryFn: () => api.tasks.comments(pageId) });
   const [text, setText] = useState('');
@@ -117,6 +117,7 @@ function Comments({ pageId }: { pageId: string }) {
       )}
       <form
         className="row"
+        hidden={locked}
         style={{ marginTop: 8 }}
         onSubmit={(e) => {
           e.preventDefault();
@@ -212,6 +213,28 @@ export function StartTask({
   );
 }
 
+/** Copies the task ID, like the button Notion shows on that row. */
+function CopyId({ text }: { text: string }) {
+  if (!text) return null;
+  const label = t('Copy task ID', 'คัดลอกรหัสงาน');
+  return (
+    <button
+      type="button"
+      className="prop-copy"
+      aria-label={label}
+      title={label}
+      onClick={() =>
+        void navigator.clipboard.writeText(text).then(
+          () => toast(t(`${text} copied`, `คัดลอก ${text} แล้ว`), 'ok'),
+          () => toast(t('Could not copy', 'คัดลอกไม่ได้'), 'bad'),
+        )
+      }
+    >
+      <Icon name="copy" size={15} />
+    </button>
+  );
+}
+
 export function TaskDrawer({
   board,
   taskId,
@@ -225,6 +248,7 @@ export function TaskDrawer({
   const [more, setMore] = useState(false);
   useEffect(() => setMore(false), [taskId]);
   const m = board.mapping!;
+  const locked = !!task && isLocked(board, task);
   const f = task ? fields(task, m, board.projects) : null;
   const people = knownPeople(board.tasks);
   const url = task ? safeNotionUrl(task.url) : null;
@@ -265,14 +289,17 @@ export function TaskDrawer({
         {p.name}
       </span>
       <div className="prop-v">
-        <PropEditor
-          meta={p}
-          value={task!.props[p.id]}
-          board={board}
-          people={people}
-          titles={titles}
-          onSave={(v) => void editProp(task!.id, p.id, v)}
-        />
+        <fieldset className="prop-lock" disabled={locked}>
+          <PropEditor
+            meta={p}
+            value={task!.props[p.id]}
+            board={board}
+            people={people}
+            titles={titles}
+            onSave={(v) => void editProp(task!.id, p.id, v)}
+          />
+        </fieldset>
+        {p.id === m.tasks.taskId && <CopyId text={propText(task!.props[p.id])} />}
       </div>
     </div>
   );
@@ -309,20 +336,30 @@ export function TaskDrawer({
               </div>
               <Dialog.Title className="sr-only">{task.title}</Dialog.Title>
               <div className="drawer-title">
-                <PropEditor
-                  meta={
-                    board.schema.find((p) => p.id === m.tasks.title) ?? {
-                      id: m.tasks.title,
-                      name: t('Title', 'ชื่องาน'),
-                      type: 'title',
+                <fieldset className="prop-lock" disabled={locked}>
+                  <PropEditor
+                    meta={
+                      board.schema.find((p) => p.id === m.tasks.title) ?? {
+                        id: m.tasks.title,
+                        name: t('Title', 'ชื่องาน'),
+                        type: 'title',
+                      }
                     }
-                  }
-                  value={task.props[m.tasks.title]}
-                  board={board}
-                  people={people}
-                  onSave={(v) => void editProp(task.id, m.tasks.title, v)}
-                />
+                    value={task.props[m.tasks.title]}
+                    board={board}
+                    people={people}
+                    onSave={(v) => void editProp(task.id, m.tasks.title, v)}
+                  />
+                </fieldset>
               </div>
+              {locked && (
+                <p className="hint" data-testid="task-locked">
+                  {t(
+                    'Only your lead changes tasks in this status, so DevHub leaves this one as it is.',
+                    'สถานะนี้หัวหน้าปรับได้คนเดียว DevHub จึงไม่แก้ task นี้',
+                  )}
+                </p>
+              )}
               <div className="props">
                 {shown.map(row)}
                 {more && hidden.map(row)}
@@ -338,7 +375,7 @@ export function TaskDrawer({
                 </button>
               )}
               <TaskRelated task={task} board={board} />
-              {!done && (
+              {!done && !locked && (
                 <div className="card start-box">
                   <div className="muted" style={{ fontSize: 'var(--fs-sm)', marginBottom: 6 }}>
                     {t('Creates branch ', 'สร้าง branch ')}
@@ -356,7 +393,7 @@ export function TaskDrawer({
               </div>
               <div className="drawer-sec">
                 <div className="drawer-h">{t('Comments', 'ความคิดเห็น')}</div>
-                <Comments pageId={task.id} />
+                <Comments pageId={task.id} locked={locked} />
               </div>
             </>
           )}

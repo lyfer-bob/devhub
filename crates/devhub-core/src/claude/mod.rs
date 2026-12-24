@@ -45,6 +45,8 @@ pub const MODES: [&str; 4] = ["default", "acceptEdits", "plan", "auto"];
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 const CALL: Duration = Duration::from_secs(30);
+/// A little over the sidecar's own limit (`TEXT_MS`).
+const TEXT: Duration = Duration::from_secs(130);
 
 #[derive(Clone, Debug)]
 pub struct ClaudeOpts {
@@ -161,7 +163,6 @@ struct Run {
     chat: ChatBuilder,
     usage: Usage,
     pending: IndexMap<String, Pending>,
-    last_cost: f64,
     current_mid: String,
     local_ids: u64,
     /// Started from a Notion task: link the session to the page once its id is known.
@@ -218,6 +219,13 @@ impl Run {
 }
 
 /// Things to do once the runs lock is released.
+/// Why this write to Notion is refused: it is on a task only the lead may change.
+async fn lead_only(core: &Core, t: Option<crate::notion::lock::Targets>) -> Option<String> {
+    let why = core.notion.refuses(core, &t?).await?;
+    eprintln!("[claude] blocked a Notion change");
+    Some(why)
+}
+
 #[derive(Default)]
 struct Out {
     events: Vec<Value>,
@@ -226,6 +234,8 @@ struct Out {
     link: Option<(String, String)>,
     /// Guard replies that wait for an undo point first: (ask, reply, run id, tool-use id, cwd).
     snapshots: Vec<(u64, Value, String, String, PathBuf)>,
+    /// Guard replies that first need a look at Notion: is it one of the lead's tasks?
+    notion: HashMap<u64, crate::notion::lock::Targets>,
 }
 
 pub struct Claude {
@@ -595,6 +605,18 @@ impl Claude {
         Ok(options)
     }
 
+    /// One text from Claude about something DevHub collected. It has no tools and sees no project:
+    /// what others wrote in that text can at worst change the words of the answer.
+    pub async fn text(&self, core: &Arc<Core>, system: &str, prompt: &str) -> R<String> {
+        self.updater.wait().await?;
+        Self::check_cli().await?;
+        let options = Self::base_options(core, &std::env::temp_dir().to_string_lossy())?;
+        let weak = self.core.get().cloned().unwrap_or_default();
+        let params = json!({ "options": options, "system": system, "prompt": prompt, "model": "sonnet" });
+        let r = self.sidecar.call(&handler(weak), "text", params, TEXT).await.map_err(sidecar_err)?;
+        Ok(r.as_str().unwrap_or("").to_string())
+    }
+
     /// Models this login can use in a project, and what Claude Code would use by itself.
     async fn models(&self, core: &Arc<Core>, project_id: i64) -> R<Value> {
         let p = Self::project(core, project_id)?;
@@ -680,7 +702,6 @@ impl Claude {
             chat: ChatBuilder::default(),
             usage: Usage { cost: Some(0.0), ..Default::default() },
             pending: IndexMap::new(),
-            last_cost: 0.0,
             current_mid: String::new(),
             local_ids: 0,
             task_page,
@@ -754,14 +775,17 @@ impl Claude {
         if !MODES.contains(&mode) {
             return Err(ClaudeError::bad(i18n::t("Invalid mode", "mode ไม่ถูกต้อง")));
         }
-        self.with_run(id, |_| Ok(()))?;
-        self.call(core, "setMode", json!({ "runId": id, "mode": mode })).await?;
-        let _ = self.with_run(id, |r| {
-            r.mode = mode.to_string();
-            Ok(())
-        });
+        // First here, then in Claude: a command that comes in between is judged by the new mode.
+        let before = self.with_run(id, |r| Ok(std::mem::replace(&mut r.mode, mode.to_string())))?;
+        let r = self.call(core, "setMode", json!({ "runId": id, "mode": mode })).await;
+        if r.is_err() {
+            let _ = self.with_run(id, |r| {
+                r.mode = before;
+                Ok(())
+            });
+        }
         self.emit_run(core, id);
-        Ok(())
+        r.map(|_| ())
     }
 
     pub async fn interrupt(&self, core: &Arc<Core>, id: &str) -> R<()> {
@@ -920,16 +944,16 @@ impl Claude {
         self.flush(core, out);
     }
 
-    fn flush(&self, core: &Arc<Core>, out: Out) {
+    fn flush(&self, core: &Arc<Core>, mut out: Out) {
         for ev in out.events {
             core.events.emit(ev);
         }
-        if let Some((sid, delta)) = out.cost {
+        if let Some((sid, total)) = out.cost {
             let now = crate::now_iso_ms();
             let _ = core.db.conn().execute(
                 "INSERT INTO claude_costs (session_id, cost_usd, updated_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(session_id) DO UPDATE SET cost_usd = cost_usd + excluded.cost_usd, updated_at = excluded.updated_at",
-                (&sid, delta, &now),
+                 ON CONFLICT(session_id) DO UPDATE SET cost_usd = excluded.cost_usd, updated_at = excluded.updated_at",
+                (&sid, total, &now),
             );
         }
         if let Some((page, sid)) = out.link {
@@ -941,7 +965,11 @@ impl Claude {
         }
         for (ask, reply, run_id, tool_id, cwd) in out.snapshots {
             let c = core.clone();
+            let notion = out.notion.remove(&ask);
             tokio::spawn(async move {
+                if let Some(w) = lead_only(&c, notion).await {
+                    return c.claude.sidecar.reply(ask, json!({ "deny": w })).await;
+                }
                 // The tool waits for this reply, so the point is taken before the command runs.
                 match tokio::task::spawn_blocking(move || undo::snapshot(&cwd)).await {
                     Ok(Ok(point)) => {
@@ -962,7 +990,10 @@ impl Claude {
         if !out.replies.is_empty() {
             let c = core.clone();
             tokio::spawn(async move {
-                for (ask, result) in out.replies {
+                for (ask, mut result) in out.replies {
+                    if let Some(w) = lead_only(&c, out.notion.remove(&ask)).await {
+                        result = json!({ "deny": w });
+                    }
                     c.claude.sidecar.reply(ask, result).await;
                 }
             });
@@ -1019,6 +1050,9 @@ impl Claude {
                 eprintln!("[claude] blocked {tool}: {w}");
                 out.replies.push((ask, json!({ "deny": w })));
                 return;
+            }
+            if let Some(t) = crate::notion::lock::targets(tool, input) {
+                out.notion.insert(ask, t);
             }
             let mut runs = self.runs.lock().unwrap();
             let run = runs.get_mut(run_id).filter(|r| r.live());
@@ -1229,13 +1263,14 @@ fn on_message(r: &mut Run, m: &Value, out: &mut Out) {
         }
         Some("result") => {
             r.usage.add(m.get("usage"));
-            // total_cost_usd counts the whole query; record only the new part.
+            // total_cost_usd is the whole session so far, also after a resume: the latest one wins.
+            // Adding them up counted the earlier turns again at every resume.
             let total = m.get("total_cost_usd").and_then(Value::as_f64).unwrap_or(0.0);
-            let delta = if total >= r.last_cost { total - r.last_cost } else { total };
-            r.last_cost = total;
-            r.usage.cost = Some(r.usage.cost.unwrap_or(0.0) + delta);
-            if let (Some(sid), true) = (&r.session_id, delta > 0.0) {
-                out.cost = Some((sid.clone(), delta));
+            if total > 0.0 {
+                r.usage.cost = Some(total);
+                if let Some(sid) = &r.session_id {
+                    out.cost = Some((sid.clone(), total));
+                }
             }
             if m.get("subtype").and_then(Value::as_str) != Some("success") {
                 let errs: Vec<String> = m
