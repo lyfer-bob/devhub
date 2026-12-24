@@ -316,9 +316,14 @@ async fn streams_text_into_one_row_and_records_the_session_cost() {
     // Resuming the session while its run is still open is fine once it is idle; a second open
     // run on a running session is refused.
     let again = t.start(json!({ "projectId": pid, "prompt": "ต่อ", "sessionId": sid })).await;
-    let (st, _) = call(&t.core, "POST", "/claude/runs", Some(json!({ "projectId": pid, "prompt": "x", "sessionId": sid }))).await;
+    let (st, second) = call(&t.core, "POST", "/claude/runs", Some(json!({ "projectId": pid, "prompt": "x", "sessionId": sid }))).await;
     assert!(st == 409 || st == 201);
-    let resumed = until(|| t.last_run(&again).filter(|r| r["state"] == "idle")).await;
+    let mut resumed = until(|| t.last_run(&again).filter(|r| r["state"] == "idle")).await;
+    // On a fast machine the first run is already idle: the second one then runs and costs too.
+    if st == 201 {
+        let second = second["id"].as_str().unwrap();
+        resumed = until(|| t.last_run(second).filter(|r| r["state"] == "idle")).await;
+    }
     // The resumed run reports the whole session; the first turn is not added a second time.
     let whole = resumed["usage"]["costUsd"].as_f64().unwrap();
     assert!(whole > h["usage"]["costUsd"].as_f64().unwrap());
