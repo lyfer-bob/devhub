@@ -367,6 +367,11 @@ fn setup(app: &mut tauri::App, started: Instant) -> Result<(), Box<dyn std::erro
             return Ok(());
         }
     };
+    // Only the release workflow sets this, on a version tag: any other build says "(pre-release)".
+    if option_env!("DEVHUB_RELEASE").is_none_or(str::is_empty) {
+        let _ = core.prerelease.set(());
+    }
+    let version = core.version();
     let _ = core.folder_picker.set(folder_picker(handle.clone()));
     app.manage(core.clone());
     let cancel = CancellationToken::new();
@@ -400,7 +405,7 @@ fn setup(app: &mut tauri::App, started: Instant) -> Result<(), Box<dyn std::erro
         });
     });
     handle.state::<Log>().line(&format!(
-        "[desktop] core ready (+{} ms)",
+        "[desktop] DevHub {version}, core ready (+{} ms)",
         started.elapsed().as_millis()
     ));
 

@@ -187,12 +187,6 @@ export function RepoPanel({ repoId, log }: { repoId: number; log: LogState }) {
             <Dialog.Title style={{ fontSize: 'var(--fs-md)' }}>
               {t('Add a git repository', 'เพิ่ม git repository')}
             </Dialog.Title>
-            <div className="hint">
-              {t(
-                'Paste the full folder path (a subfolder of the repo works too)',
-                'วาง path เต็มของโฟลเดอร์ (โฟลเดอร์ย่อยใน repo ก็ได้)',
-              )}
-            </div>
             <AddRepoForm onDone={() => setAdding(false)} />
           </Dialog.Content>
         </Dialog.Portal>

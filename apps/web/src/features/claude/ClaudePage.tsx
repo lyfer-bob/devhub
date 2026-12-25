@@ -9,6 +9,7 @@ import {
   type ClaudeEffort,
   type ClaudeModel,
   type ClaudePermissionMode,
+  type ClaudeProject,
 } from '@devhub/shared';
 import { Button, EmptyState, Icon, Input, Tag } from '@devhub/ui';
 import { api } from '../../lib/api';
@@ -19,6 +20,7 @@ import '../git/git.css';
 import './claude.css';
 import { Composer, Messages } from './Chat';
 import { Sidebar, ck, useProjects } from './Sidebar';
+import { TrustCard } from './TrustCard';
 import { ModelPicker } from './ModelPicker';
 import { RunningBar } from './RunningBar';
 import { useFindKey } from './FindBar';
@@ -219,7 +221,9 @@ function PlanPanel({ items, projectId }: { items: ChatItem[]; projectId: number 
   );
 }
 
-function ChatPane({ projectId }: { projectId: number }) {
+function ChatPane({ project }: { project: ClaudeProject }) {
+  const projectId = project.id;
+  const trusted = !project.untrusted.length;
   const links = useTaskLinks();
   const [find, setFind] = useState(0);
   useFindKey(() => setFind((n) => n + 1));
@@ -270,6 +274,7 @@ function ChatPane({ projectId }: { projectId: number }) {
   const models = useQuery({
     queryKey: ck.models(projectId),
     queryFn: () => api.claude.models(projectId),
+    enabled: trusted,
     staleTime: 10 * 60_000,
   });
   const draftModel = useClaude((s) => s.draftModel);
@@ -412,28 +417,32 @@ function ChatPane({ projectId }: { projectId: number }) {
           }
         />
         {run && <RunningBar run={run} />}
-        <Composer
-          draftId={draftKey(projectId, sessionId)}
-          suggestion={run?.state === 'idle' ? run.suggestion : null}
-          mode={mode}
-          onMode={(m) => void setMode(m)}
-          model={
-            <ModelPicker
-              models={models.data?.models ?? []}
-              view={model}
-              loading={models.isLoading}
-              error={models.error ? errMsg(models.error) : null}
-              onPick={(p) => void pickModel(p)}
-            />
-          }
-          usage={usage}
-          onSend={send}
-          placeholder={
-            sessionId && !live
-              ? t('Type to continue this session…', 'พิมพ์เพื่อทำ session นี้ต่อ…')
-              : undefined
-          }
-        />
+        {trusted ? (
+          <Composer
+            draftId={draftKey(projectId, sessionId)}
+            suggestion={run?.state === 'idle' ? run.suggestion : null}
+            mode={mode}
+            onMode={(m) => void setMode(m)}
+            model={
+              <ModelPicker
+                models={models.data?.models ?? []}
+                view={model}
+                loading={models.isLoading}
+                error={models.error ? errMsg(models.error) : null}
+                onPick={(p) => void pickModel(p)}
+              />
+            }
+            usage={usage}
+            onSend={send}
+            placeholder={
+              sessionId && !live
+                ? t('Type to continue this session…', 'พิมพ์เพื่อทำ session นี้ต่อ…')
+                : undefined
+            }
+          />
+        ) : (
+          <TrustCard project={project} />
+        )}
       </MdLinks.Provider>
     </div>
   );
@@ -462,7 +471,7 @@ export default function ClaudePage() {
       <div className="split claude">
         <Sidebar />
         {project ? (
-          <ChatPane key={project.id} projectId={project.id} />
+          <ChatPane key={project.id} project={project} />
         ) : (
           <div className="card chat">
             <EmptyState

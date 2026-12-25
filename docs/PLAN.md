@@ -44,7 +44,7 @@ Five design principles:
 
 All work that touches disk, network or secrets happens only in the core. The page never holds a real token.
 
-The Timesheet/Point engine and the Telegram Bot are part of the same core and share the same SQLite database. Commands from Telegram go through the same permission rules and approvals as the UI; there are no shortcuts.
+The Timesheet/Point engine and the Telegram Bot are part of the same core and share the same SQLite database. Commands from Telegram go through the same permission rules as the UI.
 
 | Layer | Choice | Why |
 | --- | --- | --- |
@@ -87,12 +87,13 @@ The best model is [Bruno](https://github.com/usebruno/bruno): collections are st
 
 ## Page 2: Git Viewer (replaces SourceTree)
 
-This page is read-only in the first version, because commit/push/merge already happen through Claude Code. The main work is a good-looking graph and a readable diff.
+Apart from cloning a repo, this page is read-only in the first version, because commit/push/merge already happen through Claude Code. The main work is a good-looking graph and a readable diff.
 
 **3-pane layout (like Fork/GitKraken):** left = repos, local/remote branches, tags · centre = commit graph + message + author + time · right = commit details, changed files and diff
 
 | Feature | Details |
 | --- | --- |
+| Add a repo | A folder on this computer, or **Clone from URL** (https or SSH) into a chosen folder: progress, Stop, one at a time. Uses the sign-in of the user's own git or GitHub CLI; an address with a password or token in it is refused |
 | Commit graph | Coloured lines per branch, merges as curves, branch/tag labels on commits, filter to all branches or selected ones |
 | Branches | Local/remote list, ahead/behind versus upstream, last commit date, hide old branches |
 | Code of each commit | File list + side-by-side or unified diff, syntax highlighting, ignore whitespace |
@@ -232,10 +233,11 @@ The core runs the bot itself, receiving messages with long polling (`getUpdates`
 | `/tasks`, `/task DEV-142 done` | List tasks, change status in Notion |
 | `/hours` | This month's man-hours + sprint points |
 | `/git <repo>` | Current branch, latest commit, ahead/behind |
-| `/claude <project> <prompt>` | Run Claude Code in that project; the result comes back in the chat |
-| `/sessions`, `/resume <id> <prompt>` | List and continue earlier sessions |
-| `/mode <default\|acceptEdits\|plan>` | Change the permission mode (needs confirming) |
-| `/stop` | Stop the running Claude task |
+| `/sessions` | Choose the Claude session to talk to, with buttons |
+| `/new` | Start a new session (tap the project) |
+| `/claude <project> <prompt>` | New session and first message in one line |
+| `/mode`, `/mode auto` | Choose how freely Claude works from the phone |
+| `/stop` | Stop Claude (also a button under the progress message) |
 | `/help` | All commands |
 
 **Sprint points summary** (2026-12-24): switched on on the Telegram page (off at first), the bot sends the user their own points, the text of "Points summary for your lead", at 17:00 (or another time) on the last day of the sprint they work; holidays and leave move it to the day before. If the computer was off or asleep then, it goes out as soon as DevHub runs again, once per sprint. **Send now** sends the points so far. It needs to know who the user is (**This is me**) and never sends anybody else's points.
@@ -246,18 +248,24 @@ The core runs the bot itself, receiving messages with long polling (`getUpdates`
 
 Working with Claude:
 
+- **Choose once, then just type** (user request 2026-12-25). The session is picked with buttons (latest sessions of all projects, or one project's, six at a time; ⏳ at work, ❓ waits for an answer) and remembered, also after a restart. Every message without `/` goes to it. A message typed before a session was picked waits for the pick (10 minutes at most) and is then sent. No session ids.
+- **Runs from the phone start in the `auto` mode** (user decision 2026-12-25: nobody can sit there and allow every command), and the user can choose another one: `/mode` shows Auto, Ask first (`default`), Accept edits and Plan only as buttons, `/mode auto` sets it at once. The choice is remembered until the bot is unpaired and also holds for a session another mode was used in before. `bypassPermissions` and `dontAsk` do not exist here either. DevHub's deny rules, the lock on the lead's tasks, the brake on MCP bursts and the folder question hold in every mode.
+- When an approval is needed, the card has **Allow**, **Deny** and **Allow all in this session**. "Allow all" lasts until that session is closed in DevHub, DevHub restarts or the bot is turned off; it never covers dangerous commands, ones DevHub cannot read, MCP bursts or questions, and everything it lets through is in the command log.
+- **Claude's questions are answered by tapping**, like on DevHub's card: one question at a time with every option explained, several picks where allowed, own words, back, then the summary with **Send answer**, **Change an answer** (then: which one) and **Skip**. A single question with one choice is answered by the tap itself.
+- A session picked while it is at work in the app is followed on the phone, with its open question or approval. Once the user types in the app again, the phone stays quiet.
+- The answer comes as a message of its own (editing a message makes no sound on the phone).
+- Claude's Markdown is shown the Telegram way (`telegram/rich.rs`): bold, italic, code, quotes and web links as message entities, never as markup for Telegram to parse; tables become lists. Secrets are looked for in the finished text; a message that Telegram refuses because of its looks is sent again as plain text.
 - While Claude works, the bot edits the same message every 2–3 seconds to show progress instead of sending a flood of new messages.
 - Telegram messages are limited to 4,096 characters ([ref](https://sleekflow.io/blog/telegram-api)); longer answers are split or sent as a .md file.
-- When Claude asks to edit a file or run a command, the bot sends inline **Allow / Deny** buttons (`callback_query`), working the same way as the approval box on the Claude page.
 
 Bot security:
 
 - Reply only to the allowed Telegram user ID (you alone); messages from anyone else are dropped without a reply.
-- A message that starts or changes something (`/claude`, `/resume`, `/task`, a reply to Claude) and arrives more than 10 minutes late, because the computer was off, is not acted on; the bot says so.
+- A message that starts or changes something (`/claude`, `/task`, a message to Claude) and arrives more than 10 minutes late, because the computer was off, is not acted on; the bot says so.
 - Setup uses a 6-digit pairing code shown in the app, sent to the bot to prove it is you.
 - The bot token is stored in the OS keychain; if it leaks, revoke it at @BotFather.
 - Chats with the bot are not end-to-end encrypted and pass through Telegram's servers, so never send secrets or `.env` contents, and mask tokens found in output.
-- Dangerous commands (push, deleting files, changing the permission mode) need a second confirmation; every bot command is logged, and the app has a button to turn the bot off at once.
+- Dangerous commands (push, deleting files) need a second confirmation; every bot command is logged, and the app has a button to turn the bot off at once.
 
 Designed as an adapter, so LINE, Slack or Discord can be added later without changing the core.
 
@@ -265,7 +273,7 @@ Designed as an adapter, so LINE, Slack or Discord can be added later without cha
 
 All connections are on one page. Each service is a card with a status (connected / connecting / not connected), a test button, and a disconnect button that removes the token from the keychain immediately. At the top a progress bar shows "X of 5 connected", and the sidebar always shows X/5.
 
-The sidebar also shows the version of the running app under its name.
+The sidebar also shows the version of the running app under its name. Only the installers of a published release show the plain number; a build made on your own machine says `1.3.0 (pre-release)`.
 
 | Service | How it connects | What the user does |
 | --- | --- | --- |

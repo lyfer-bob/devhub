@@ -19,21 +19,24 @@ pub fn commands() -> [(&'static str, &'static str, &'static str); 11] {
         ("/task", t("<ID> <status>", "<ID> <สถานะ>"), t("change a task's status in Notion", "เปลี่ยนสถานะ task ใน Notion")),
         ("/hours", "", t("this month's man-hours + sprint points", "man-hour เดือนนี้ + point ของ sprint")),
         ("/git", "<repo>", t("current branch, latest commit, ahead/behind", "branch ปัจจุบัน, commit ล่าสุด, ahead/behind")),
+        ("/sessions", "", t("choose the Claude session to talk to", "เลือก Claude session ที่จะคุย")),
+        ("/new", "", t("start a new Claude session", "เริ่ม Claude session ใหม่")),
         (
             "/claude",
             t("<project> <prompt>", "<project> <คำสั่ง>"),
-            t("run Claude Code with Allow / Deny buttons", "สั่ง Claude Code พร้อมปุ่ม Allow / Deny"),
+            t("new session and first message in one line", "เริ่ม session ใหม่พร้อมคำสั่งในบรรทัดเดียว"),
         ),
-        ("/sessions", "", t("latest Claude sessions", "Claude session ล่าสุด")),
-        ("/resume", t("<id> <prompt>", "<id> <คำสั่ง>"), t("continue an earlier session", "ทำ session เดิมต่อ")),
-        (
-            "/mode",
-            "<default|acceptEdits|plan>",
-            t("change the permission mode (needs confirming)", "เปลี่ยน permission mode (ต้องยืนยัน)"),
-        ),
-        ("/stop", "", t("stop the Claude run started from Telegram", "หยุด Claude ที่สั่งจาก Telegram")),
+        ("/mode", "", t("how freely Claude works from the phone (auto at first)", "ให้ Claude ทำงานเองแค่ไหนเมื่อสั่งจากมือถือ (เริ่มต้น auto)")),
+        ("/stop", "", t("stop Claude", "หยุด Claude")),
         ("/help", "", t("all commands", "คำสั่งทั้งหมด")),
     ]
+}
+
+/// The commands that need nothing typed after them, Claude's first: one tap in the chat's menu.
+pub fn menu() -> Vec<(&'static str, &'static str)> {
+    let mut all: Vec<_> = commands().into_iter().filter(|(_, args, _)| args.is_empty()).map(|(c, _, d)| (c, d)).collect();
+    all.sort_by_key(|(c, _)| !matches!(*c, "/sessions" | "/new" | "/mode" | "/stop"));
+    all
 }
 
 #[derive(Debug, PartialEq)]
@@ -69,7 +72,7 @@ static TOKENS: LazyLock<Regex> = LazyLock::new(|| {
 static AUTH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{12,}").unwrap());
 static ASSIGN: LazyLock<FancyRegex> = LazyLock::new(|| {
     FancyRegex::new(
-        r#"(?i)\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CLIENT_?SECRET)[A-Z0-9_]*)(\s*[=:]\s*)("?)[^\s"']{4,}\3"#,
+        r#"(?i)\b([A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|PASSWD|API_?KEY|PRIVATE_?KEY|ACCESS_?KEY|CLIENT_?SECRET)[A-Z0-9_]*)(["'`*\\]{0,4}\s*[=:]\s*["'`*\\]{0,4}\s*)[^\s"'`]{4,}"#,
     )
     .unwrap()
 });
@@ -82,7 +85,7 @@ pub fn redact_secrets(text: &str) -> String {
     let s = TOKENS.replace_all(&s, hidden);
     let s = AUTH.replace_all(&s, format!("$1 {hidden}"));
     // On a regex error (backtrack limit) mask the whole text rather than leak it.
-    match ASSIGN.try_replacen(&s, 0, format!("$1$2$3{hidden}$3")) {
+    match ASSIGN.try_replacen(&s, 0, format!("$1$2{hidden}")) {
         Ok(s) => s.into_owned(),
         Err(_) => t("[message hidden]", "[ข้อความถูกซ่อน]").into(),
     }
@@ -190,6 +193,11 @@ mod tests {
             "bot 123456789:AAFakeTokenForDevHubTestsOnly0000000",
             "Authorization: Bearer abcdefghijklmnopqrstuvwxyz",
             "password: hunter2hunter2",
+            "**DB_PASSWORD:** hunter2hunter2",
+            "password=hun*hunter2hunter2",
+            "password: hunter2*hunter2",
+            "`DB_PASSWORD`: `hunter2hunter2`",
+            r#"{"password":"hunter2hunter2","x":"{\"api_key\":\"hunter2hunter2\"}"}"#,
             "-----BEGIN RSA PRIVATE KEY-----\nMIIabc\n-----END RSA PRIVATE KEY-----",
             "notion secret_abcdefghijklmnopqrstuvwxyz0123",
         ]

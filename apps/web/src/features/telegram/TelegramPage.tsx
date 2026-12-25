@@ -147,7 +147,15 @@ function ConnectionCard({ s }: { s: TelegramState }) {
 function Commands() {
   return (
     <div className="card">
-      <div className="card-h">{t('Commands', 'คำสั่งที่ใช้ได้')}</div>
+      <div className="card-h">
+        {t('Commands', 'คำสั่งที่ใช้ได้')}
+        <span className="sub">
+          {t(
+            'Choose a session once with /sessions, then just type to Claude',
+            'เลือก session ครั้งเดียวด้วย /sessions แล้วพิมพ์คุยกับ Claude ได้เลย',
+          )}
+        </span>
+      </div>
       <table className="t">
         <tbody>
           {TG_COMMANDS.map((c) => (
@@ -221,7 +229,10 @@ function Phone({ s }: { s: TelegramState }) {
         {rows.length === 0 && (
           <div className="tg-m tg-bot">
             {s.paired
-              ? t('Type /help in Telegram to get started', 'พิมพ์ /help ใน Telegram เพื่อเริ่มใช้งาน')
+              ? t(
+                  'Type /sessions in Telegram to get started',
+                  'พิมพ์ /sessions ใน Telegram เพื่อเริ่มใช้งาน',
+                )
               : t('Send the pairing code to the bot to get started', 'ส่งรหัสจับคู่ให้ bot เพื่อเริ่มใช้งาน')}
           </div>
         )}

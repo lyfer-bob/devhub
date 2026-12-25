@@ -29,7 +29,7 @@ fn core(dir: &std::path::Path) -> Arc<Core> {
         github: devhub_core::github::GitHubOpts { api_base: Some(DEAD.into()), fake_gh: true, fake_token: None },
         // No sidecar: a fuzzed /claude call must not start a process.
         claude: devhub_core::claude::ClaudeOpts { sidecar: None, fake_auth: true, ..Default::default() },
-        telegram: devhub_core::telegram::TelegramOpts { base: DEAD.into(), poll_timeout: 0, tick: std::time::Duration::from_millis(300) },
+        telegram: devhub_core::telegram::TelegramOpts { base: DEAD.into(), poll_timeout: 0, tick: std::time::Duration::from_millis(300), retry: std::time::Duration::from_millis(200) },
     };
     devhub_core::testing::core_with(dir, services)
 }

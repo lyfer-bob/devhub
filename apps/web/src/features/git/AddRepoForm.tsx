@@ -1,15 +1,37 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation } from '@tanstack/react-query';
 import { t } from '@devhub/shared';
-import { Button, Input } from '@devhub/ui';
+import { Button, Input, Segmented } from '@devhub/ui';
 import { ApiFailure, api } from '../../lib/api';
 import { FolderButton } from '../../lib/FolderButton';
 import { queryClient, qk } from '../../lib/query';
 import { toast } from '../../stores/toast';
 import { useGit } from './store';
+import { CloneForm, useClone } from './CloneForm';
+
+/** A folder that is already on this computer, or a clone from a URL. */
+export function AddRepoForm({ onDone }: { onDone?: () => void }) {
+  const cloning = !!useClone().data;
+  const [from, setFrom] = useState<'folder' | 'url'>('folder');
+  const tab = cloning ? 'url' : from;
+  return (
+    <div className="add-repo">
+      <Segmented
+        label={t('Add from', 'เพิ่มจาก')}
+        options={[
+          { value: 'folder', label: t('On this computer', 'ในเครื่องนี้') },
+          { value: 'url', label: t('Clone from URL', 'Clone จาก URL') },
+        ]}
+        value={tab}
+        onChange={setFrom}
+      />
+      {tab === 'url' ? <CloneForm onDone={onDone} /> : <FolderForm onDone={onDone} />}
+    </div>
+  );
+}
 
 /** Choose a folder in the system's window, or paste its path. */
-export function AddRepoForm({ onDone }: { onDone?: () => void }) {
+function FolderForm({ onDone }: { onDone?: () => void }) {
   const [path, setPath] = useState('');
   const setRepo = useGit((s) => s.setRepo);
   const add = useMutation({

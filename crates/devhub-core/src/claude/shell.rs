@@ -54,6 +54,9 @@ pub struct Report {
     /// A `git` command that changes the local repository (reset, rebase, checkout…):
     /// take an undo point before it runs.
     pub git_changes_repo: bool,
+    /// Removes, publishes or takes over something (`rm`, `git push`, `sudo`…), wherever it stands
+    /// in the line: from the phone it needs a second tap.
+    pub risky: bool,
 }
 
 pub fn deny_rm_rf() -> &'static str {
@@ -898,6 +901,7 @@ struct Judge {
     deny: Option<&'static str>,
     ask: Vec<String>,
     git_changes_repo: bool,
+    risky: bool,
     depth: usize,
     /// Variables of the script being read, with their possible values.
     known: HashMap<String, Vec<String>>,
@@ -1005,6 +1009,7 @@ impl Judge {
         }
         let name = program_name(&first.text);
         let args = &words[1..];
+        self.risky |= matches!(name, "rm" | "rmdir" | "unlink" | "shred" | "sudo" | "doas" | "chmod" | "chown" | "dd") || name.starts_with("mkfs");
         match name {
             "sudo" | "doas" => self.wrapper(args, &["-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-U", "-T"], stdin_fed),
             "command" | "builtin" | "nohup" | "chronic" | "unbuffer" | "busybox" | "setsid" | "arch" | "parallel" => self.wrapper(args, &[], stdin_fed),
@@ -1184,6 +1189,7 @@ impl Judge {
                     j = end + 1;
                 }
                 Some("-delete") => {
+                    self.risky = true;
                     self.ask(i18n::t("find -delete removes files recursively", "find -delete ลบไฟล์แบบ recursive"));
                     j += 1;
                 }
@@ -1247,6 +1253,13 @@ impl Judge {
             return;
         };
         let rest = &args[j + 1..];
+        let has = |f: &dyn Fn(&str) -> bool| rest.iter().filter_map(Word::lit).any(f);
+        self.risky |= match sub_name {
+            "push" | "clean" => true,
+            "reset" => has(&|t| t.len() > 3 && "--hard".starts_with(t)),
+            "branch" => has(&|t| (t.starts_with('-') && !t.starts_with("--") && t.contains('D')) || t == "--force"),
+            _ => false,
+        };
         if sub_name == "push" {
             if rest.iter().any(Word::dynamic) {
                 self.ask(i18n::t("git push with a variable as an argument", "git push ที่มี argument เป็นตัวแปร"));
@@ -1386,14 +1399,14 @@ pub fn pattern_hits_env(patterns: &str) -> bool {
 
 /// Judge one Bash command.
 pub fn check(src: &str) -> Report {
-    let mut j = Judge { deny: None, ask: Vec::new(), git_changes_repo: false, depth: 0, known: HashMap::new(), stdin: None };
+    let mut j = Judge { deny: None, ask: Vec::new(), git_changes_repo: false, risky: false, depth: 0, known: HashMap::new(), stdin: None };
     j.script(src);
     let verdict = match (j.deny, j.ask.is_empty()) {
         (Some(d), _) => Verdict::Deny(d),
         (None, false) => Verdict::Ask(j.ask.join(" · ")),
         (None, true) => Verdict::Allow,
     };
-    Report { verdict, git_changes_repo: j.git_changes_repo }
+    Report { verdict, git_changes_repo: j.git_changes_repo, risky: j.risky }
 }
 
 #[cfg(test)]

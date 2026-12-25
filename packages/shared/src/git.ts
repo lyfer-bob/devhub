@@ -7,6 +7,15 @@ export const Repo = z.object({
   addedAt: z.string(),
 });
 export type Repo = z.infer<typeof Repo>;
+
+/** A `git clone` that is running. */
+export const CloneJob = z.object({
+  name: z.string(),
+  percent: z.number().nullable(),
+  /** git's own words, e.g. "Receiving objects"; empty while connecting. */
+  step: z.string(),
+});
+export type CloneJob = z.infer<typeof CloneJob>;
 export const RepoList = z.array(Repo);
 /** Compact log row: [sha, parents, author, authorTime (unix s), subject]. Keeps 50k-commit pages small. */
 export const LogCommit = z.tuple([

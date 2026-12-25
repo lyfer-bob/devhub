@@ -1,5 +1,6 @@
 //! Git viewer: repos the user added, a streamed log, refs, commits, diffs, blame, tree, search.
 
+mod clone;
 pub mod exec;
 pub mod logstream;
 pub mod parse;
@@ -67,6 +68,7 @@ pub struct Registry {
     watches: Mutex<HashMap<i64, watcher::RepoWatch>>,
     events: Events,
     me: Mutex<Weak<Registry>>,
+    cloning: Mutex<Option<clone::Job>>,
 }
 
 impl Registry {
@@ -76,6 +78,7 @@ impl Registry {
             watches: Mutex::default(),
             events,
             me: Mutex::new(Weak::new()),
+            cloning: Mutex::default(),
         });
         *r.me.lock().unwrap() = Arc::downgrade(&r);
         r
@@ -227,6 +230,26 @@ pub async fn route(
                 return Err(Error::BadRequest(crate::i18n::t("Enter the folder path", "ใส่ path ของโฟลเดอร์").into()));
             }
             return Ok(Response::json(200, Registry::add(db, p).await?.json()));
+        }
+        if matches("/repos/clone", path).is_some() {
+            return match method {
+                "GET" => Ok(Response::json(200, reg.cloning.lock().unwrap().as_ref().map_or(Value::Null, clone::Job::json))),
+                "DELETE" => {
+                    if let Some(j) = reg.cloning.lock().unwrap().as_ref() {
+                        j.cancel();
+                    }
+                    Ok(Response::json(200, json!({ "ok": true })))
+                }
+                "POST" => {
+                    let field = |k: &str| match body {
+                        Body::Json(v) => v.get(k).and_then(Value::as_str).unwrap_or(""),
+                        _ => "",
+                    };
+                    let dir = clone::run(&reg.cloning, field("url"), field("parent")).await?;
+                    Ok(Response::json(201, Registry::add(db, &dir.to_string_lossy()).await?.json()))
+                }
+                _ => Ok(Response::error(404, "not_found")),
+            };
         }
         let id_of = |m: &HashMap<String, String>| m["id"].parse::<i64>().map_err(|_| Error::NotFound);
         if let Some(m) = matches("/repos/:id", path) {

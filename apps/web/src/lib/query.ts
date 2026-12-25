@@ -13,6 +13,7 @@ export const qk = {
   settings: ['settings'] as const,
   health: ['health'] as const,
   repos: ['repos'] as const,
+  clone: ['repo-clone'] as const,
   /** Everything under ['git', repoId] is invalidated when the repo changes on disk. */
   git: (repoId: number, ...rest: (string | number | null)[]) => ['git', repoId, ...rest] as const,
 };

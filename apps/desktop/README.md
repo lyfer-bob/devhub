@@ -23,6 +23,9 @@ pnpm --filter @devhub/desktop app        # quick debug build, no installer
 pnpm --filter @devhub/desktop test:rust  # Rust unit tests
 ```
 
+A build made here shows its version as `X.Y.Z (pre-release)`. Only the `desktop` workflow, run on a
+version tag, builds with `DEVHUB_RELEASE=1` and shows the plain number.
+
 The Rust toolchain comes from the root `rust-toolchain.toml`. Output: `.app` + `.dmg` on macOS,
 an NSIS `-setup.exe` on Windows (build each on its own OS; the sidecar can't be cross-built). On
 macOS, if the DMG step hangs on "Finder got an error: AppleEvent timed out", build with `CI=true`

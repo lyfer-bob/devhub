@@ -37,6 +37,7 @@ import {
   type ClaudeEffort,
   ClaudeModels,
   ClaudeProject,
+  CloneJob,
   ClaudeSession,
   RunInfo,
   SessionHistory,
@@ -148,6 +149,11 @@ export const api = {
   // Git viewer
   repos: () => request(RepoList, '/repos'),
   addRepo: (path: string) => request(Repo, '/repos', { method: 'POST', body: { path } }),
+  /** Answers when the clone is done; `cloning` follows it meanwhile. */
+  cloneRepo: (url: string, parent: string) =>
+    request(Repo, '/repos/clone', { method: 'POST', body: { url, parent } }),
+  cloning: () => request(CloneJob.nullable(), '/repos/clone'),
+  stopClone: () => request(Ok, '/repos/clone', { method: 'DELETE' }),
   removeRepo: (id: number) => request(RepoList, `/repos/${id}`, { method: 'DELETE' }),
   log: (id: number, skip: number, limit: number, gen?: number) =>
     request(LogPage, `/repos/${id}/log${qs({ skip, limit, gen })}`),
@@ -265,6 +271,8 @@ export const api = {
     projects: () => request(z.array(ClaudeProject), '/claude/projects'),
     addProject: (path: string) =>
       request(ClaudeProject, '/claude/projects', { method: 'POST', body: { path } }),
+    trustProject: (id: number) =>
+      request(ClaudeProject, `/claude/projects/${id}/trust`, { method: 'POST' }),
     removeProject: (id: number) => request(Ok, `/claude/projects/${id}`, { method: 'DELETE' }),
     sessions: (pid: number) => request(z.array(ClaudeSession), `/claude/projects/${pid}/sessions`),
     deleteSession: (pid: number, sid: string) =>

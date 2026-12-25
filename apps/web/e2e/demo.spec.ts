@@ -99,3 +99,19 @@ test("a task in the lead's status is read-only", async ({ page }) => {
   await page.locator('.col[data-s=prog] .kcard').first().click();
   await expect(page.locator('#startBtn')).toBeVisible();
 });
+
+test('Git: clone from a URL; Claude: a new folder asks for trust', async ({ page }) => {
+  await page.getByText('Git Viewer', { exact: true }).first().click();
+  await page.getByLabel('Choose repo').selectOption('add');
+  await page.click('#addFrom button:last-child');
+  await page.fill('#cloneUrl', 'https://github.com/acme/portal.git');
+  await page.click('#cloneGo');
+  await expect(page.locator('#cloneRun')).toContainText('Cloning portal');
+  await expect(page.locator('#cloneRun')).toBeHidden();
+
+  await page.getByText('Claude Code', { exact: true }).first().click();
+  await page.click('#newProj');
+  await expect(page.locator('#cText')).toBeHidden();
+  await page.click('#trustYes');
+  await expect(page.locator('#cText')).toBeVisible();
+});

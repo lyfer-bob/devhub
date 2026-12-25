@@ -17,9 +17,14 @@ pub fn core_in(dir: &Path) -> Arc<Core> {
 
 /// Same, with service endpoints (fakes).
 pub fn core_with(dir: &Path, services: crate::Services) -> Arc<Core> {
+    core_with_secrets(dir, services, Arc::new(secrets::MemoryStore::default()))
+}
+
+/// Same, with a secret store of the test's own (a locked keychain).
+pub fn core_with_secrets(dir: &Path, services: crate::Services, store: Arc<dyn secrets::SecretStore>) -> Arc<Core> {
     Core::assemble(
         db::Db::memory().expect("memory db"),
-        Arc::new(secrets::MemoryStore::default()),
+        store,
         Events::new(),
         dir,
         &services,

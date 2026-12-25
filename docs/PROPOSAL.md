@@ -110,7 +110,7 @@ The example is a made-up working day; all task names, repos and numbers are samp
 | 4. Work with Claude | 10:00 · Claude | Keeps prompting, clicks Allow | Answers stream in, approval cards with the diff of the files to be edited |
 | 5. Test the API | 11:30 · API | Picks the Staging env and clicks Send | Status 200, 182 ms split into DNS/TLS/TTFB, pretty JSON with search |
 | 6. Review code | 14:00 · Git | Compares `feature/DEV-142` with `main` | Graph coloured by branch, list of differing commits, side-by-side diff |
-| 7. Out of the office | 16:30 · Telegram | Types `/claude api-server add tests for login` | Bot reports progress, sends Allow/Deny buttons, summarises when done |
+| 7. Out of the office | 16:30 · Telegram | Picks the session with a tap, types "add tests for login" | Bot reports progress, asks Claude's questions with buttons, summarises when done |
 | 8. Close the month | Last day · Dashboard | Checks the timesheet, fixes 1–2 days, then exports | Man-hour calendar, leave, per-project summary, sprint points, Excel file |
 
 These scenes can be seen in `docs/demo.html`.

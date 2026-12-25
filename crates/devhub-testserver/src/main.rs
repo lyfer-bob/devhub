@@ -97,7 +97,7 @@ async fn main() {
                     fake_token: Some("gho_fakeFAKEfake0123456789abcdef".into()),
                 },
                 claude: claude_opts(),
-                telegram: devhub_core::telegram::TelegramOpts { base: format!("{f}/telegram"), poll_timeout: 0, tick: std::time::Duration::from_millis(300) },
+                telegram: devhub_core::telegram::TelegramOpts { base: format!("{f}/telegram"), poll_timeout: 0, tick: std::time::Duration::from_millis(300), retry: std::time::Duration::from_millis(200) },
             },
             None => devhub_core::Services { claude: claude_opts(), ..Default::default() },
         },

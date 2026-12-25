@@ -22,6 +22,7 @@ export interface SentMessage {
   messageId: number;
   text: string;
   keyboard: { text: string; callback_data: string }[][] | null;
+  entities?: { type: string; offset: number; length: number }[];
   document?: { name: string; size: number };
 }
 
@@ -30,11 +31,13 @@ export function createFakeTelegram(opts: { token?: string; pollWaitMs?: number }
   const pollWait = opts.pollWaitMs ?? 300;
   let nextUpdate = 1;
   let busyOnce = false;
+  let broken = { method: '', part: '', times: 0 };
   let nextMsg = 100;
   const queue: TgUpdate[] = [];
   const sent: SentMessage[] = [];
   let wake: (() => void) | null = null;
   let polls = 0;
+  let commands: { command: string; description: string }[] = [];
 
   const ok = (result: unknown) =>
     new Response(JSON.stringify({ ok: true, result }), {
@@ -78,10 +81,17 @@ export function createFakeTelegram(opts: { token?: string; pollWaitMs?: number }
               ).entries(),
             )
           : (JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>);
+    if (broken.times && broken.method === method && String(body.text ?? '').includes(broken.part)) {
+      broken.times -= 1;
+      return fail(500, 'Internal Server Error');
+    }
     switch (method) {
       case 'getMe':
         return ok(FAKE_ME);
       case 'deleteWebhook':
+        return ok(true);
+      case 'setMyCommands':
+        commands = body.commands as typeof commands;
         return ok(true);
       case 'getUpdates': {
         polls += 1;
@@ -128,6 +138,7 @@ export function createFakeTelegram(opts: { token?: string; pollWaitMs?: number }
           messageId: id,
           text: String(body.text),
           keyboard: reply?.inline_keyboard ?? null,
+          entities: body.entities as SentMessage['entities'],
         });
         return ok({
           message_id: id,
@@ -145,6 +156,7 @@ export function createFakeTelegram(opts: { token?: string; pollWaitMs?: number }
           messageId: Number(body.message_id),
           text: String(body.text),
           keyboard: reply?.inline_keyboard ?? null,
+          entities: body.entities as SentMessage['entities'],
         });
         return ok(true);
       }
@@ -175,6 +187,10 @@ export function createFakeTelegram(opts: { token?: string; pollWaitMs?: number }
     get polls() {
       return polls;
     },
+    /** The commands of the chat's menu button. */
+    get commands() {
+      return commands;
+    },
     /** A text message from a user. */
     say(text: string, from: TgUser = FAKE_OWNER, secondsAgo = 0) {
       const date = Math.floor(Date.now() / 1000) - secondsAgo;
@@ -183,6 +199,14 @@ export function createFakeTelegram(opts: { token?: string; pollWaitMs?: number }
     /** A text message in a group chat (the bot must refuse it). */
     group(text: string, from: TgUser = FAKE_OWNER) {
       push({ message: { ...msg(from, { text }), chat: { id: -100123, type: 'group' } } });
+    },
+    /** A picture with a caption. */
+    photo(caption: string, from: TgUser = FAKE_OWNER) {
+      push({ message: msg(from, { caption, photo: [{ file_id: 'p1', width: 1, height: 1 }] }) });
+    },
+    /** The next `times` calls of this method whose text contains `part` fail. */
+    breaks(method: string, times: number, part = '') {
+      broken = { method, part, times };
     },
     /** The next message is refused once with "too many requests". */
     busy() {

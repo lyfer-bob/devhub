@@ -726,3 +726,28 @@ test('find text in a session: count, next, previous, older rows, closed tool car
   await expect(page.getByLabel('Message to Claude')).toBeFocused();
   expect(await page.evaluate(() => CSS.highlights.has('chat-find'))).toBe(false);
 });
+
+test('a folder that brings its own settings asks for trust once', async ({ page }) => {
+  const own = realpathSync(mkdtempSync(join(tmpdir(), 'devhub-e2e-trust-')));
+  writeFileSync(join(own, '.mcp.json'), '{}');
+  await openPage(page);
+  let asked = 0;
+  page.on('request', (r) => {
+    if (r.url().endsWith('/models')) asked++;
+  });
+  await page.getByRole('button', { name: '+ Add' }).click();
+  await page.getByLabel('Project folder path').fill(own);
+  await page.getByLabel('Project folder path').press('Enter');
+  const card = page.getByTestId('trust');
+  await expect(card).toContainText('.mcp.json');
+  await expect(page.getByLabel('Message to Claude')).toHaveCount(0);
+  expect(asked).toBe(0); // listing the models would start Claude Code there
+  await card.getByRole('button', { name: 'Trust this folder' }).click();
+  await expect(card).toHaveCount(0);
+  await send(page, 'hello');
+  await expect(page.getByTestId('messages')).toContainText('hello');
+
+  await page.reload();
+  await expect(page.getByLabel('Message to Claude')).toBeVisible();
+  await expect(card).toHaveCount(0);
+});

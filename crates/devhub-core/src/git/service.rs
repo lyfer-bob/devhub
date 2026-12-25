@@ -261,7 +261,7 @@ pub async fn blame(cwd: &Path, rev: &str, path: &str) -> Result<Value, Error> {
     if size > MAX_BLOB_BYTES {
         return Ok(json!({ "commits": {}, "lines": [], "tooLarge": true }));
     }
-    let out = exec::run(cwd, &["blame", "--porcelain", &sha, "--", path]).await?;
+    let out = exec::run(cwd, &["blame", "--no-textconv", "--porcelain", &sha, "--", path]).await?;
     let (commits, lines) = parse::parse_blame_porcelain(&out);
     Ok(json!({ "commits": commits, "lines": lines, "tooLarge": false }))
 }

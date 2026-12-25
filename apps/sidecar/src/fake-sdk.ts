@@ -22,6 +22,7 @@ const execFileP = promisify(execFile);
 // Prompts it understands:
 //   "edit <file> <old> => <new>"   Edit tool (needs approval in default mode)
 //   "bash <command>"                Bash tool
+//   "unsure <command>"              Bash the classifier is not sure about: it asks in auto mode too
 //   "slow <command>"                Bash that runs until the turn is interrupted
 //   "background <command>"          Bash that goes on after the turn, until it is stopped
 //   "notion <tool> <json>"          A tool of the Notion MCP server
@@ -29,6 +30,9 @@ const execFileP = promisify(execFile);
 //   "plan"                          TodoWrite with three steps
 //   "ask" / "ask many" / "ask long" AskUserQuestion (asks the user in every mode, as the real one)
 //   anything else                   a streamed text reply
+
+/** Marks a command the fake classifier leaves to the user. */
+const UNSURE = 'not sure';
 
 interface FakeSession {
   id: string;
@@ -287,7 +291,7 @@ function fakeQuery(
     if (mode === 'plan') return { behavior: 'deny', message: 'plan mode: no changes' };
     if (mode === 'acceptEdits' && tool === 'Edit') return { behavior: 'allow' };
     // Auto: the real SDK's classifier approves routine calls; the fake approves all.
-    if (mode === 'auto') return { behavior: 'allow' };
+    if (mode === 'auto' && input.description !== UNSURE) return { behavior: 'allow' };
     return askUser(null);
 
     async function askUser(reason: string | null): Promise<PermissionResult> {
@@ -327,27 +331,31 @@ function fakeQuery(
     });
 
   async function* run(): AsyncGenerator<SDKMessage> {
-    yield {
-      type: 'system',
-      subtype: 'init',
-      session_id: sid,
-      uuid: u(),
-      apiKeySource: 'none',
-      claude_code_version: 'fake',
-      cwd: dir,
-      tools: ['Read', 'Edit', 'Bash', 'TodoWrite'],
-      mcp_servers: [],
-      model: 'fake',
-      permissionMode: mode,
-      slash_commands: [],
-      output_style: 'default',
-      skills: [],
-      plugins: [],
-    } as unknown as SDKMessage;
+    // Like the real one: once at the start, and again when a waiting message begins its turn.
+    const init = () =>
+      ({
+        type: 'system',
+        subtype: 'init',
+        session_id: sid,
+        uuid: u(),
+        apiKeySource: 'none',
+        claude_code_version: 'fake',
+        cwd: dir,
+        tools: ['Read', 'Edit', 'Bash', 'TodoWrite'],
+        mcp_servers: [],
+        model: 'fake',
+        permissionMode: mode,
+        slash_commands: [],
+        output_style: 'default',
+        skills: [],
+        plugins: [],
+      }) as unknown as SDKMessage;
+    yield init();
     for await (const m of prompt) {
       if (closed) return;
       interrupted = false;
       turns++;
+      if (turns > 1) yield init();
       const content = m.message.content;
       const blocks = typeof content === 'string' ? [] : content;
       const images = blocks.filter((b) => b.type === 'image').length;
@@ -587,12 +595,12 @@ function toolFor(text: string): FakeTool | null {
       },
     };
   }
-  m = /^bash (.+)$/s.exec(text);
+  m = /^(bash|unsure) (.+)$/s.exec(text);
   if (m) {
-    const cmd = m[1]!;
+    const cmd = m[2]!;
     return {
       name: 'Bash',
-      input: { command: cmd },
+      input: { command: cmd, ...(m[1] === 'unsure' ? { description: UNSURE } : {}) },
       // Plain `git …` commands really run (in the project folder), so undo points can be tested.
       async exec(dir) {
         if (!/^git [\w ./~^:@=-]+$/.test(cmd))

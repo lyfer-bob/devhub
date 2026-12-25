@@ -18,6 +18,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::api::Keyboard;
 use super::text::{commands, parse_command, redact_secrets, relative_time, split_message, TG_MAX_TEXT};
+use super::ask::{self, Card, Step};
+use super::rich::{render, Rich};
+use super::sessions::{self, Chosen, Go};
 use super::Outcome;
 use crate::api::model::{js_len, js_take};
 use crate::claude::chat::INPUT_STRING;
@@ -26,8 +29,12 @@ use crate::i18n;
 use crate::notion::types::{prop_text, PropValue, PropertyMeta, Task, TaskMapping};
 use crate::{Body, Core, Request, Response};
 
+/// How long after a failed try an approval is sent again.
+const APPROVAL_AGAIN: Duration = Duration::from_secs(5);
 const PROGRESS_EVERY: Duration = Duration::from_millis(2500);
-const SAFE_MODES: [&str; 3] = ["default", "acceptEdits", "plan"];
+/// Permission modes the phone can choose, the first one until it does (user decision 2026-12-25:
+/// nobody sits there to allow every command). DevHub's own deny rules hold in each of them.
+const MODES: [&str; 4] = ["auto", "default", "acceptEdits", "plan"];
 /// A message that changes something is not acted on when it arrives later than this (the computer
 /// was off or asleep): by then the user no longer expects it.
 const STALE_AFTER_S: i64 = 10 * 60;
@@ -41,43 +48,82 @@ pub struct Incoming {
 }
 
 #[derive(Clone, Debug)]
-enum Callback {
+pub(crate) enum Callback {
     Approval { run_id: String, approval_id: String, decision: &'static str, confirmed: bool },
-    Mode { mode: String },
-    /// Option `option` of a one-question, single-choice AskUserQuestion.
-    Answer { run_id: String, approval_id: String, option: usize },
+    /// The session menu.
+    Go(Go),
+    /// A question card.
+    Ask { run_id: String, approval_id: String, step: Step },
+    Stop { run_id: String },
+    /// The mode menu; with a name: choose that mode.
+    Mode(Option<&'static str>),
 }
 
-struct TrackedRun {
+impl Callback {
+    /// Approvals work once. The others only show or change something on the screen, or check
+    /// themselves whether they are too late, so a quick double tap must not break the message.
+    fn once(&self) -> bool {
+        matches!(self, Callback::Approval { .. })
+    }
+}
+
+pub(crate) struct TrackedRun {
     chat_id: i64,
-    project: String,
+    /// "project · session title".
+    pub(crate) label: String,
+    /// The turn is reported here. Off once the user goes on in the app.
+    live: bool,
+    /// Prompts sent from the phone; any other one was typed in the app.
+    prompts: HashSet<String>,
     progress_id: i64,
+    /// Data of the Stop button under the progress message.
+    stop: String,
+    stopped: bool,
     /// Assistant text per chat item id, in order.
     texts: IndexMap<String, String>,
-    tools: Vec<String>,
+    /// Tool name per chat item id.
+    tools: IndexMap<String, String>,
     last_edit: Option<Instant>,
     timer: bool,
     /// Approval id → message id (-1 while sending).
-    approvals: IndexMap<String, i64>,
-    answered: HashSet<String>,
+    pub(crate) approvals: IndexMap<String, i64>,
+    pub(crate) cards: IndexMap<String, Card>,
+    pub(crate) answered: HashSet<String>,
     state: String,
+}
+
+impl TrackedRun {
+    /// "Bash ×12 · Read ×3"
+    fn tool_line(&self) -> String {
+        let mut n: IndexMap<&str, usize> = IndexMap::new();
+        for t in self.tools.values() {
+            *n.entry(t).or_default() += 1;
+        }
+        let all: Vec<String> = n.iter().map(|(t, n)| if *n > 1 { format!("{t} ×{n}") } else { t.to_string() }).collect();
+        if all.is_empty() { String::new() } else { format!("🔧 {}", js_take(&all.join(" · "), 400)) }
+    }
+
+    fn stop_button(&self) -> Keyboard {
+        vec![vec![(i18n::t("⏹ Stop", "⏹ หยุด").into(), self.stop.clone())]]
+    }
 }
 
 #[derive(Default)]
 pub struct BotState {
-    runs: HashMap<String, TrackedRun>,
+    pub(crate) runs: HashMap<String, TrackedRun>,
     callbacks: HashMap<String, (Callback, Instant)>,
-    /// Last Telegram-started run per chat: plain messages continue it.
-    last_run: HashMap<i64, String>,
-    mode: Option<String>,
+    /// The run of the chosen session, per chat (a new session has no id at first).
+    pub(crate) run: HashMap<i64, String>,
+    /// A message typed before a session was chosen.
+    pub(crate) waiting: HashMap<i64, (String, Instant)>,
+    /// "Type my own answer" was tapped: run, approval, question.
+    pub(crate) typing: HashMap<i64, (String, String, usize)>,
+    /// Runs the user tapped "Allow all" for. Gone with the run, a restart or the kill switch.
+    allow_all: HashSet<String>,
 }
 
 impl BotState {
-    fn mode(&self) -> String {
-        self.mode.clone().unwrap_or_else(|| "default".into())
-    }
-
-    fn callback(&mut self, cb: Callback) -> String {
+    pub(crate) fn callback(&mut self, cb: Callback) -> String {
         let mut b = [0u8; 6];
         rand::rngs::OsRng.fill_bytes(&mut b);
         let key = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b);
@@ -88,7 +134,34 @@ impl BotState {
     }
 }
 
-/// Bash commands that need a second tap before they are allowed from the phone.
+impl BotState {
+    /// A run whose next events are reported in `chat`. Cards still open stay open.
+    fn track(&mut self, chat: i64, run_id: &str, label: &str, progress_id: i64) -> TrackedRun {
+        let old = self.runs.remove(run_id);
+        let stop = self.callback(Callback::Stop { run_id: run_id.to_string() });
+        let (approvals, cards, answered, prompts) = old.map(|t| (t.approvals, t.cards, t.answered, t.prompts)).unwrap_or_default();
+        TrackedRun {
+            chat_id: chat,
+            label: label.to_string(),
+            live: true,
+            prompts,
+            progress_id,
+            stop,
+            stopped: false,
+            texts: IndexMap::new(),
+            tools: IndexMap::new(),
+            last_edit: None,
+            timer: false,
+            approvals,
+            cards,
+            answered,
+            state: "starting".into(),
+        }
+    }
+}
+
+/// Bash commands that need a second tap before they are allowed from the phone, also where they
+/// are only text; `Report::risky` finds the ones that run.
 static DANGEROUS: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\bgit\s+push\b|\brm\s|\brmdir\b|\bsudo\b|\bchmod\b|\bchown\b|\bgit\s+reset\s+--hard\b|\bgit\s+clean\b|\bdrop\s+(table|database)\b|\bmkfs\b|\bdd\s").unwrap()
 });
@@ -96,11 +169,11 @@ static DANGEROUS: LazyLock<Regex> = LazyLock::new(|| {
 /// Judged by the core on the full input (`dangerous` on the approval). A command too long to show
 /// whole counts too: nobody can check on the phone what they cannot see.
 pub fn is_dangerous(input: &serde_json::Map<String, Value>) -> bool {
-    input.get("command").and_then(Value::as_str).is_some_and(|c| DANGEROUS.is_match(c) || js_len(c) > INPUT_STRING)
+    input.get("command").and_then(Value::as_str).is_some_and(|c| DANGEROUS.is_match(c) || js_len(c) > INPUT_STRING || crate::claude::shell::check(c).risky)
 }
 
 /// JS `String(x ?? '')`.
-fn js_string(v: Option<&Value>) -> String {
+pub(crate) fn js_string(v: Option<&Value>) -> String {
     match v {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(s)) => s.clone(),
@@ -115,24 +188,6 @@ fn js_num(v: &Value) -> String {
         Some(f) => format!("{f}"),
         None => js_string(Some(v)),
     }
-}
-
-/// The last `n` UTF-16 units of `s` (JS `s.slice(-n)`).
-fn js_tail(s: &str, n: usize) -> String {
-    let len = js_len(s);
-    if len <= n {
-        return s.to_string();
-    }
-    let skip = len - n;
-    let mut used = 0;
-    let mut out = String::new();
-    for c in s.chars() {
-        if used >= skip {
-            out.push(c);
-        }
-        used += c.len_utf16();
-    }
-    out
 }
 
 /// The core's own router (boxed: the bot runs inside requests the router also serves).
@@ -196,7 +251,7 @@ async fn fail(core: &Arc<Core>, chat: i64, text: &str) -> Result<Outcome, String
 
 pub async fn handle(core: &Arc<Core>, m: &Incoming) -> Result<Outcome, String> {
     let command = parse_command(&m.text);
-    let acts = command.as_ref().is_none_or(|c| matches!(c.cmd.as_str(), "/claude" | "/resume" | "/task"));
+    let acts = command.as_ref().is_none_or(|c| matches!(c.cmd.as_str(), "/claude" | "/task" | "/mode" | "/new" | "/stop"));
     let now_s = jiff::Timestamp::now().as_second();
     if let Some(at) = m.sent.filter(|at| acts && now_s - at > STALE_AFTER_S) {
         let ago = relative_time(at, now_s);
@@ -207,31 +262,12 @@ pub async fn handle(core: &Arc<Core>, m: &Incoming) -> Result<Outcome, String> {
         return Ok(Outcome { result: "denied", detail: i18n::t("arrived too late", "มาถึงช้าเกินไป").into() });
     }
     let Some(c) = command else {
-        // Plain text continues the last Claude run started from Telegram.
-        let run_id = core.telegram.bot.lock().unwrap().last_run.get(&m.chat_id).cloned();
-        let run = run_id.and_then(|id| core.claude.list_runs().into_iter().find(|r| r["id"] == json!(id)));
         let text = m.text.trim();
-        if let Some(run) = run.filter(|r| r["state"] == "idle" && !text.is_empty()) {
-            let id = run["id"].as_str().unwrap_or_default().to_string();
-            core.claude.send(core, &id, text, &[]).await.map_err(|e| e.1)?;
-            let project = {
-                let mut b = core.telegram.bot.lock().unwrap();
-                b.runs.get_mut(&id).map(|t| {
-                    t.texts.clear();
-                    t.tools.clear();
-                    t.project.clone()
-                })
-            };
-            if let Some(p) = project {
-                let pid = core.telegram.send(m.chat_id, &crate::tr!("⏳ Sent on to Claude · {p}", "⏳ ส่งต่อให้ Claude แล้ว · {p}"), None).await?;
-                if let Some(t) = core.telegram.bot.lock().unwrap().runs.get_mut(&id) {
-                    t.progress_id = pid;
-                }
-            }
-            return Ok(Outcome::ok(i18n::t("sent on to Claude", "ส่งต่อให้ Claude")));
+        if text.is_empty() {
+            reply(core, m.chat_id, i18n::t("Send text: files cannot be passed on to Claude from here", "ส่งเป็นข้อความเท่านั้น จากที่นี่ยังส่งไฟล์ให้ Claude ไม่ได้"), None).await?;
+            return Ok(Outcome::error(i18n::t("not text", "ไม่ใช่ข้อความ")));
         }
-        reply(core, m.chat_id, i18n::t("Type /help to see the commands", "พิมพ์ /help เพื่อดูคำสั่ง"), None).await?;
-        return Ok(Outcome::ok(i18n::t("plain message", "ข้อความทั่วไป")));
+        return prompt(core, m.chat_id, text).await;
     };
     let first = c.args.first().cloned().unwrap_or_default();
     let after_first = || c.rest.get(first.len()..).unwrap_or("").trim().to_string();
@@ -241,7 +277,10 @@ pub async fn handle(core: &Arc<Core>, m: &Incoming) -> Result<Outcome, String> {
             for (cmd, args, desc) in commands() {
                 lines.push(format!("{cmd}{} — {desc}", if args.is_empty() { String::new() } else { format!(" {args}") }));
             }
-            reply(core, m.chat_id, &lines.join("\n"), None).await?;
+            lines.push(i18n::t("\nTo talk to Claude: choose a session once, then just type.", "\nคุยกับ Claude: เลือก session ครั้งเดียว แล้วพิมพ์ได้เลย").into());
+            let menu = core.telegram.bot.lock().unwrap().callback(Callback::Go(Go::Recent));
+            let kb: Keyboard = vec![vec![(i18n::t("💬 Choose a session", "💬 เลือก session").into(), menu)]];
+            reply(core, m.chat_id, &lines.join("\n"), Some(&kb)).await?;
             Ok(Outcome::ok("help"))
         }
         "/today" => today(core, m.chat_id).await,
@@ -249,9 +288,9 @@ pub async fn handle(core: &Arc<Core>, m: &Incoming) -> Result<Outcome, String> {
         "/task" => set_task(core, m.chat_id, &c.args).await,
         "/hours" => hours(core, m.chat_id).await,
         "/git" => git(core, m.chat_id, &c.rest).await,
-        "/claude" => claude(core, m.chat_id, &first, &after_first(), None).await,
-        "/sessions" => sessions(core, m.chat_id).await,
-        "/resume" => resume(core, m.chat_id, &first, &after_first()).await,
+        "/claude" => claude(core, m.chat_id, &first, &after_first()).await,
+        "/sessions" => sessions::show(core, m.chat_id, Go::Recent).await,
+        "/new" => sessions::new(core, m.chat_id).await,
         "/mode" => mode(core, m.chat_id, &first).await,
         "/stop" => stop(core, m.chat_id).await,
         other => {
@@ -517,115 +556,137 @@ fn find_project(core: &Core, name: &str) -> (Vec<crate::claude::Project>, Option
     (list, p)
 }
 
-async fn claude(core: &Arc<Core>, chat: i64, project: &str, prompt: &str, session: Option<String>) -> Result<Outcome, String> {
+/// `/claude <project> <prompt>`: a new session in one line. Without a prompt it is only chosen,
+/// without a project the menu comes.
+async fn claude(core: &Arc<Core>, chat: i64, project: &str, text: &str) -> Result<Outcome, String> {
+    if project.is_empty() {
+        return sessions::show(core, chat, Go::Recent).await;
+    }
     let (list, p) = find_project(core, project);
-    let Some(p) = p.filter(|_| !project.is_empty()) else {
+    let Some(p) = p else {
         let names: Vec<&str> = list.iter().map(|x| x.name.as_str()).collect();
         let names = if names.is_empty() { i18n::t("(none yet · add one on the Claude page)", "(ยังไม่มี · เพิ่มในหน้า Claude)").to_string() } else { names.join(", ") };
-        let head = if project.is_empty() { String::new() } else { crate::tr!("Project \"{project}\" not found\n", "ไม่พบโปรเจกต์ \"{project}\"\n") };
-        return fail(core, chat, &crate::tr!("{head}Usage: /claude <project> <prompt>\nProjects: {names}", "{head}ใช้: /claude <project> <คำสั่ง>\nโปรเจกต์: {names}")).await;
+        return fail(core, chat, &crate::tr!("Project \"{project}\" not found\nProjects: {names}", "ไม่พบโปรเจกต์ \"{project}\"\nโปรเจกต์: {names}")).await;
     };
-    if prompt.is_empty() {
-        return fail(
-            core,
-            chat,
-            i18n::t(
-                "Add a prompt after it, e.g. /claude api-server add tests for login",
-                "ใส่คำสั่งต่อท้ายด้วย เช่น /claude api-server เพิ่ม test ให้ login",
-            ),
-        ).await;
+    let new = Chosen { project_id: p.id, session_id: None, title: String::new() };
+    if text.is_empty() {
+        return sessions::pick(core, chat, None, new).await;
     }
-    let progress_id = core.telegram.send(chat, &crate::tr!("⏳ Starting Claude · {}", "⏳ เริ่ม Claude · {}", p.name), None).await?;
-    let mode = core.telegram.bot.lock().unwrap().mode();
-    let start = crate::claude::StartRun { project_id: p.id, session_id: session, fork: false, prompt: prompt.to_string(), mode, model: None, effort: None, files: vec![] };
-    // Track before starting: the first events can arrive before start_run returns.
-    let started = core.claude.start_run(core, start, None).await;
-    match started {
+    core.telegram.bot.lock().unwrap().run.remove(&chat);
+    core.telegram.update(core, |s| s.chosen = Some(new));
+    prompt(core, chat, text).await
+}
+
+/// A plain message: the answer to an open question, else the next prompt of the chosen session.
+pub(crate) async fn prompt(core: &Arc<Core>, chat: i64, text: &str) -> Result<Outcome, String> {
+    let chosen = core.telegram.st(core).chosen;
+    let project = chosen.as_ref().and_then(|c| crate::claude::Claude::project(core, c.project_id).ok());
+    let run = chosen.as_ref().and_then(|c| sessions::live_run(core, chat, c));
+    let run_id = run.as_ref().and_then(|r| r["id"].as_str()).map(str::to_string);
+    if let Some(r) = ask::typed(core, chat, run_id.as_deref(), text).await {
+        return r;
+    }
+    let (Some(chosen), Some(project)) = (chosen, project) else {
+        return sessions::ask_where(core, chat, text).await;
+    };
+    let title = if chosen.title.is_empty() { js_take(&redact_secrets(text), 60) } else { chosen.title.clone() };
+    let label = sessions::label(&project.name, &title);
+    let done = Outcome::ok(format!("{label}: {}", js_take(text, 120)));
+    if let (Some(id), Some(run)) = (run_id, run) {
+        let mode = current_mode(core);
+        if run["mode"] != mode {
+            core.claude.set_mode(core, &id, mode).await.map_err(|e| e.1)?;
+        }
+        let busy = run["state"] != "idle";
+        let note = if busy {
+            crate::tr!("📥 Claude reads it as soon as it can · {label}", "📥 Claude จะอ่านทันทีที่ว่าง · {label}")
+        } else {
+            crate::tr!("⏳ Sent on to Claude · {label}", "⏳ ส่งต่อให้ Claude แล้ว · {label}")
+        };
+        let followed = core.telegram.bot.lock().unwrap().runs.get(&id).is_some_and(|t| t.live);
+        let mid = core.telegram.send(chat, &note, None).await?;
+        if busy && followed {
+            if let Some(t) = core.telegram.bot.lock().unwrap().runs.get_mut(&id) {
+                t.prompts.insert(text.to_string());
+            }
+        } else if busy {
+            follow(core, chat, &id, &label, Some(text)).await?;
+        } else {
+            let mut b = core.telegram.bot.lock().unwrap();
+            let mut t = b.track(chat, &id, &label, mid);
+            t.prompts.insert(text.to_string());
+            t.state = "running".into();
+            b.runs.insert(id.clone(), t);
+        }
+        core.claude.send(core, &id, text, &[]).await.map_err(|e| e.1)?;
+        return Ok(done);
+    }
+    let progress = core.telegram.send(chat, &crate::tr!("⏳ Starting Claude · {label}", "⏳ เริ่ม Claude · {label}"), None).await?;
+    let start = crate::claude::StartRun {
+        project_id: project.id,
+        session_id: chosen.session_id.clone(),
+        fork: false,
+        prompt: text.to_string(),
+        mode: current_mode(core).into(),
+        model: None,
+        effort: None,
+        files: vec![],
+    };
+    match core.claude.start_run(core, start, None).await {
         Ok(run) => {
             let id = run["id"].as_str().unwrap_or_default().to_string();
-            let mut b = core.telegram.bot.lock().unwrap();
-            b.runs.entry(id.clone()).or_insert_with(|| TrackedRun {
-                chat_id: chat,
-                project: p.name.clone(),
-                progress_id,
-                texts: IndexMap::new(),
-                tools: vec![],
-                last_edit: None,
-                timer: false,
-                approvals: IndexMap::new(),
-                answered: HashSet::new(),
-                state: run["state"].as_str().unwrap_or("starting").to_string(),
-            });
-            b.last_run.insert(chat, id);
-            Ok(Outcome::ok(format!("{}: {}", p.name, js_take(prompt, 120))))
+            {
+                let mut b = core.telegram.bot.lock().unwrap();
+                let mut t = b.track(chat, &id, &label, progress);
+                t.prompts.insert(text.to_string());
+                b.runs.insert(id.clone(), t);
+                b.run.insert(chat, id.clone());
+            }
+            if chosen.title.is_empty() {
+                core.telegram.update(core, |s| s.chosen = Some(Chosen { title, ..chosen }));
+            }
+            catch_up(core, &id).await;
+            Ok(done)
         }
         Err(e) => {
-            let _ = core.telegram.edit(chat, progress_id, &format!("❌ {}", redact_secrets(&e.1)), None).await;
+            let _ = core.telegram.edit(chat, progress, &format!("❌ {}", redact_secrets(&e.1)), None).await;
             Ok(Outcome::error(e.1))
         }
     }
 }
 
-async fn all_sessions(core: &Arc<Core>) -> Vec<(String, String, String, f64)> {
-    let mut all = vec![];
-    for p in crate::claude::Claude::projects(core).unwrap_or_default() {
-        for s in core.claude.sessions(core, p.id).await.unwrap_or_default() {
-            all.push((
-                s["id"].as_str().unwrap_or("").to_string(),
-                s["title"].as_str().unwrap_or("").to_string(),
-                p.name.clone(),
-                s["lastModified"].as_f64().unwrap_or(0.0),
-            ));
-        }
+/// Reports the turn a run is in now, one that was started in the app too.
+pub(crate) async fn follow(core: &Arc<Core>, chat: i64, run_id: &str, label: &str, prompt: Option<&str>) -> Result<(), String> {
+    let live = core.telegram.bot.lock().unwrap().runs.get(run_id).is_some_and(|t| t.live);
+    if live {
+        open_approvals(core, run_id).await;
+        return Ok(());
     }
-    all
+    let mid = core.telegram.send(chat, &crate::tr!("⏳ Claude is working · {label}", "⏳ Claude กำลังทำงาน · {label}"), None).await?;
+    {
+        let mut b = core.telegram.bot.lock().unwrap();
+        let mut t = b.track(chat, run_id, label, mid);
+        t.prompts.extend(prompt.map(str::to_string));
+        b.runs.insert(run_id.to_string(), t);
+    }
+    catch_up(core, run_id).await;
+    Ok(())
 }
 
-async fn sessions(core: &Arc<Core>, chat: i64) -> Result<Outcome, String> {
-    let mut all = all_sessions(core).await;
-    all.sort_by(|a, b| b.3.partial_cmp(&a.3).unwrap_or(std::cmp::Ordering::Equal));
-    if all.is_empty() {
-        return fail(core, chat, i18n::t("No Claude sessions yet", "ยังไม่มี Claude session")).await;
+/// What the run did before it was followed: its events are gone, its state is not. Without this
+/// a question asked in that moment would never reach the phone.
+async fn catch_up(core: &Arc<Core>, run_id: &str) {
+    let items = core.claude.run_items(run_id).unwrap_or_default();
+    let turn = items.iter().rposition(|i| i["kind"] == "user").map_or(0, |i| i + 1);
+    for i in &items[turn..] {
+        on_item(core, run_id, i);
     }
-    let now_s = jiff::Timestamp::now().as_second();
-    let mut lines = vec![i18n::t("Latest Claude sessions", "Claude session ล่าสุด").to_string()];
-    for (id, title, project, at) in all.iter().take(8) {
-        lines.push(format!(
-            "• {} · {} · {project} · {}",
-            js_take(id, 8),
-            js_take(title, 60),
-            relative_time((at / 1000.0).floor() as i64, now_s)
-        ));
+    let run = core.claude.list_runs().into_iter().find(|r| r["id"] == json!(run_id));
+    let Some(run) = run else { return };
+    for a in run["approvals"].as_array().into_iter().flatten() {
+        on_approval(core, run_id, a).await;
     }
-    lines.push(String::new());
-    lines.push(i18n::t("Continue: /resume <first 8 chars of id> <prompt>", "ทำต่อ: /resume <id 8 ตัวแรก> <คำสั่ง>").into());
-    reply(core, chat, &lines.join("\n"), None).await?;
-    Ok(Outcome::ok(format!("{} sessions", all.len())))
-}
-
-async fn resume(core: &Arc<Core>, chat: i64, prefix: &str, prompt: &str) -> Result<Outcome, String> {
-    if js_len(prefix) < 6 {
-        return fail(
-            core,
-            chat,
-            i18n::t(
-                "Usage: /resume <id, at least 6 chars> <prompt> (ids from /sessions)",
-                "ใช้: /resume <id อย่างน้อย 6 ตัว> <คำสั่ง> (ดู id จาก /sessions)",
-            ),
-        ).await;
-    }
-    let p = prefix.to_lowercase();
-    let hits: Vec<_> = all_sessions(core).await.into_iter().filter(|s| s.0.starts_with(&p)).collect();
-    if hits.len() != 1 {
-        let msg = if hits.is_empty() { crate::tr!("Session {prefix} not found", "ไม่พบ session {prefix}")
-        } else {
-            i18n::t("That id matches several sessions, type more of it", "id ซ้ำกันหลาย session ใส่ให้ยาวขึ้น").into()
-        };
-        return fail(core, chat, &msg).await;
-    }
-    let (id, _, project, _) = hits.into_iter().next().unwrap();
-    let prompt = if prompt.is_empty() { i18n::t("Continue where you left off", "ทำต่อจากเดิม") } else { prompt };
-    claude(core, chat, &project, prompt, Some(id)).await
+    on_run(core, &run).await;
 }
 
 async fn stop(core: &Arc<Core>, chat: i64) -> Result<Outcome, String> {
@@ -636,71 +697,88 @@ async fn stop(core: &Arc<Core>, chat: i64) -> Result<Outcome, String> {
             .into_iter()
             .filter(|r| {
                 let id = r["id"].as_str().unwrap_or("");
-                b.runs.get(id).is_some_and(|t| t.chat_id == chat) && (r["state"] == "running" || r["state"] == "starting")
+                b.runs.get(id).is_some_and(|t| t.chat_id == chat && t.live) && (r["state"] == "running" || r["state"] == "starting")
             })
             .map(|r| r["id"].as_str().unwrap_or("").to_string())
             .collect()
     };
     for id in &mine {
-        let _ = core.claude.interrupt(core, id).await;
+        interrupt(core, id).await;
     }
     let n = mine.len();
     let text = if n > 0 {
         crate::tr!("⏹ Stopped {n} Claude run(s)", "⏹ หยุด Claude แล้ว {n} งาน")
     } else {
-        i18n::t("No Claude run started from Telegram is working", "ไม่มี Claude ที่กำลังทำงานจาก Telegram").into()
+        i18n::t("No Claude run followed here is working", "ไม่มี Claude ที่กำลังทำงานจากที่นี่").into()
     };
     reply(core, chat, &text, None).await?;
     Ok(Outcome::ok(format!("stop {n}")))
 }
 
-async fn mode(core: &Arc<Core>, chat: i64, mode: &str) -> Result<Outcome, String> {
-    if mode == "bypassPermissions" {
-        return fail(
-            core,
-            chat,
-            i18n::t(
-                "⛔ DevHub never allows bypassPermissions",
-                "⛔ DevHub ไม่อนุญาต bypassPermissions ในทุกกรณี",
-            ),
-        ).await;
+/// The mode of runs started or continued from the phone.
+pub(crate) fn current_mode(core: &Core) -> &'static str {
+    let saved = core.telegram.st(core).mode;
+    MODES.into_iter().find(|m| Some(*m) == saved.as_deref()).unwrap_or(MODES[0])
+}
+
+pub(crate) fn mode_name(mode: &str) -> &'static str {
+    match mode {
+        "default" => i18n::t("Ask first", "ถามก่อน"),
+        "acceptEdits" => i18n::t("Accept edits", "แก้ไฟล์ได้เลย"),
+        "plan" => i18n::t("Plan only", "วางแผนอย่างเดียว"),
+        _ => "Auto",
     }
-    let current = core.telegram.bot.lock().unwrap().mode();
-    if !SAFE_MODES.contains(&mode) {
-        return fail(core, chat, &crate::tr!("Usage: /mode {} (now: {current})", "ใช้: /mode {} (ตอนนี้: {current})", SAFE_MODES.join(" | "))).await;
+}
+
+fn mode_screen(core: &Core) -> (String, Keyboard) {
+    let now = current_mode(core);
+    let what = |m: &str| match m {
+        "default" => i18n::t("asks here before commands and edits", "ถามที่นี่ก่อนรันคำสั่งและแก้ไฟล์"),
+        "acceptEdits" => i18n::t("edits files by itself, asks before commands", "แก้ไฟล์เอง แต่ถามก่อนรันคำสั่ง"),
+        "plan" => i18n::t("reads and plans, changes nothing", "อ่านและวางแผน ไม่แก้อะไร"),
+        _ => i18n::t("works by itself, asks only when unsure", "ทำงานเอง ถามเฉพาะตอนไม่แน่ใจ"),
+    };
+    let mark = |m: &str| if m == now { "✅ " } else { "" };
+    let lines: Vec<String> = MODES.iter().map(|m| format!("{}{} ({m})\n     {}", mark(m), mode_name(m), what(m))).collect();
+    let mut b = core.telegram.bot.lock().unwrap();
+    let kb = MODES.iter().map(|m| vec![(format!("{}{}", mark(m), mode_name(m)), b.callback(Callback::Mode(Some(m))))]).collect();
+    (format!("{}\n\n{}", i18n::t("⚙️ Mode of Claude from the phone", "⚙️ mode ของ Claude เมื่อสั่งจากมือถือ"), lines.join("\n")), kb)
+}
+
+/// `/mode`: the choices as buttons. `/mode auto`: at once.
+async fn mode(core: &Arc<Core>, chat: i64, name: &str) -> Result<Outcome, String> {
+    let chosen = MODES.into_iter().find(|m| m.eq_ignore_ascii_case(name));
+    if chosen.is_none() && !name.is_empty() {
+        return fail(core, chat, &crate::tr!("There is no mode \"{name}\". Choose one of: {}", "ไม่มี mode \"{name}\" เลือกได้: {}", MODES.join(", "))).await;
     }
-    let data = core.telegram.bot.lock().unwrap().callback(Callback::Mode { mode: mode.into() });
-    let kb: Keyboard = vec![vec![(crate::tr!("Confirm {mode}", "ยืนยัน {mode}"), data)]];
-    reply(core, chat, &crate::tr!(
-            "⚠️ Change the permission mode of runs started from Telegram to {mode}?",
-            "⚠️ เปลี่ยน permission mode ของงานที่สั่งจาก Telegram เป็น {mode}?"
-        ), Some(&kb)).await?;
-    Ok(Outcome { result: "pending", detail: crate::tr!("mode {mode} awaiting confirmation", "mode {mode} รอยืนยัน") })
+    if let Some(m) = chosen {
+        set_mode(core, chat, m).await?;
+    }
+    let (text, kb) = mode_screen(core);
+    core.telegram.send(chat, &text, Some(&kb)).await?;
+    Ok(Outcome::ok(format!("mode {}", current_mode(core))))
+}
+
+/// Kept for every later message, and at once in the chosen session if it is open in DevHub.
+async fn set_mode(core: &Arc<Core>, chat: i64, mode: &'static str) -> Result<(), String> {
+    core.telegram.update(core, |s| s.mode = Some(mode.into()));
+    let run = core.telegram.st(core).chosen.and_then(|c| sessions::live_run(core, chat, &c));
+    if let Some(r) = run.filter(|r| r["mode"] != mode) {
+        core.claude.set_mode(core, r["id"].as_str().unwrap_or(""), mode).await.map_err(|e| e.1)?;
+    }
+    Ok(())
+}
+
+async fn interrupt(core: &Arc<Core>, id: &str) {
+    if let Some(t) = core.telegram.bot.lock().unwrap().runs.get_mut(id) {
+        t.stopped = true;
+    }
+    let _ = core.claude.interrupt(core, id).await;
 }
 
 // --- callbacks (inline buttons) ----------------------------------------------------------------
 
-/// A question card the phone can answer with one tap: one question, pick one.
-fn one_tap(a: &Value) -> Option<&Value> {
-    let qs = a["questions"].as_array()?;
-    (a["kind"] == "question" && qs.len() == 1 && qs[0]["multiSelect"] != true).then(|| &qs[0])
-}
-
 fn describe(a: &Value) -> String {
-    if a["kind"] == "question" {
-        let qs = a["questions"].as_array().cloned().unwrap_or_default();
-        let lines: Vec<String> = qs
-            .iter()
-            .map(|q| {
-                let opts: Vec<String> = q["options"]
-                    .as_array()
-                    .map(|o| o.iter().map(|o| format!("• {}{}", js_string(o.get("label")), if o["recommended"] == true { i18n::t(" ⭐ Recommended", " ⭐ แนะนำ") } else { "" })).collect())
-                    .unwrap_or_default();
-                format!("{}\n{}", js_take(&js_string(q.get("question")), 600), opts.join("\n"))
-            })
-            .collect();
-        return format!("{}\n{}", a["title"].as_str().unwrap_or(""), lines.join("\n\n"));
-    }
     let input = &a["input"];
     // JS `a ?? b ?? c ?? ''`: the first that is not null/undefined.
     let cmd = ["command", "file_path", "path"].iter().find_map(|k| input.get(*k).filter(|v| !v.is_null()));
@@ -710,6 +788,9 @@ fn describe(a: &Value) -> String {
     if !cmd.is_empty() {
         // The core cuts it at INPUT_STRING and says how long it was; one message holds that.
         text += &format!("\n{}", js_take(&cmd, INPUT_STRING + 100));
+    } else if a["tool"].as_str().is_some_and(crate::claude::mcp::is_mcp) {
+        // What it would change: a tool's name alone is nothing to decide on.
+        text += &format!("\n{}", js_take(&input.to_string(), INPUT_STRING + 100));
     }
     if let Some(why) = a["reason"].as_str() {
         text += &format!("\n⚠️ {}", js_take(why, 400));
@@ -723,48 +804,44 @@ pub async fn handle_callback(core: &Arc<Core>, chat: i64, mid: i64, data: &str) 
     let key = data.strip_prefix("cb:").unwrap_or("");
     let entry = {
         let mut b = t.bot.lock().unwrap();
-        b.callbacks.remove(key).filter(|(_, at)| at.elapsed() < CALLBACK_TTL).map(|(cb, _)| cb)
+        let found = b.callbacks.get(key).filter(|(_, at)| at.elapsed() < CALLBACK_TTL).map(|(cb, _)| cb.clone());
+        if found.as_ref().is_some_and(Callback::once) {
+            b.callbacks.remove(key);
+        }
+        found
     };
     let Some(cb) = entry else {
         let _ = t.edit(chat, mid, i18n::t("This button has expired", "ปุ่มนี้หมดอายุแล้ว"), None).await;
         return (i18n::t("Expired", "หมดอายุแล้ว").into(), Outcome::error(i18n::t("button expired", "ปุ่มหมดอายุ")));
     };
     match cb {
-        Callback::Mode { mode } => {
-            let tracked: HashSet<String> = {
-                let mut b = t.bot.lock().unwrap();
-                b.mode = Some(mode.clone());
-                b.runs.keys().cloned().collect()
-            };
-            for r in core.claude.list_runs() {
-                let id = r["id"].as_str().unwrap_or("");
-                if tracked.contains(id) && r["state"] != "ended" {
-                    let _ = core.claude.set_mode(core, id, &mode).await;
+        Callback::Go(to) => match sessions::tap(core, chat, mid, to).await {
+            Ok(o) => (String::new(), o),
+            Err(e) => {
+                let _ = reply(core, chat, &format!("❌ {e}"), None).await;
+                (String::new(), Outcome::error(e))
+            }
+        },
+        Callback::Ask { run_id, approval_id, step } => ask::tap(core, chat, mid, &run_id, &approval_id, step).await,
+        Callback::Mode(to) => {
+            if let Some(m) = to {
+                if let Err(e) = set_mode(core, chat, m).await {
+                    let _ = reply(core, chat, &format!("❌ {e}"), None).await;
+                    return (String::new(), Outcome::error(e));
                 }
             }
-            let _ = t.edit(chat, mid, &format!("✅ permission mode = {mode}"), None).await;
-            (i18n::t("Changed", "เปลี่ยนแล้ว").into(), Outcome::ok(format!("mode {mode}")))
+            let (text, kb) = mode_screen(core);
+            let _ = t.edit(chat, mid, &text, Some(&kb)).await;
+            let now = current_mode(core);
+            (mode_name(now).into(), Outcome::ok(format!("mode {now}")))
         }
-        Callback::Answer { run_id, approval_id, option } => {
-            let run = core.claude.list_runs().into_iter().find(|r| r["id"] == json!(run_id));
-            let ap = run.as_ref().and_then(|r| r["approvals"].as_array()?.iter().find(|a| a["id"] == json!(approval_id)).cloned());
-            let picked = ap.as_ref().and_then(one_tap).and_then(|q| Some((q["question"].as_str()?.to_string(), q["options"].get(option)?.clone())));
-            let Some((question, opt)) = picked else {
-                let _ = t.edit(chat, mid, i18n::t("This question has already been answered", "คำถามนี้ตอบไปแล้ว"), None).await;
-                return (i18n::t("Already answered", "ตอบไปแล้ว").into(), Outcome::error(i18n::t("approval gone", "approval หมดแล้ว")));
-            };
-            if let Some(tr) = t.bot.lock().unwrap().runs.get_mut(&run_id) {
-                tr.answered.insert(approval_id.clone());
+        Callback::Stop { run_id } => {
+            let busy = core.claude.list_runs().into_iter().any(|r| r["id"] == json!(run_id) && (r["state"] == "running" || r["state"] == "starting"));
+            if !busy {
+                return (i18n::t("Already finished", "จบไปแล้ว").into(), Outcome::ok(i18n::t("nothing to stop", "ไม่มีอะไรให้หยุด")));
             }
-            let mut answers = serde_json::Map::new();
-            answers.insert(question.clone(), opt["value"].clone());
-            if let Err(e) = core.claude.answer(core, &run_id, &approval_id, &answers).await {
-                let _ = t.edit(chat, mid, i18n::t("This question has already been answered", "คำถามนี้ตอบไปแล้ว"), None).await;
-                return (i18n::t("Already answered", "ตอบไปแล้ว").into(), Outcome::error(e.1));
-            }
-            let label = js_string(opt.get("label"));
-            let _ = t.edit(chat, mid, &redact_secrets(&format!("✅ {label}\n{}", js_take(&question, 600))), None).await;
-            (i18n::t("Answered", "ตอบแล้ว").into(), Outcome::ok(crate::tr!("answered: {label}", "ตอบคำถาม: {label}")))
+            interrupt(core, &run_id).await;
+            (i18n::t("Stopped", "หยุดแล้ว").into(), Outcome::ok("stop"))
         }
         Callback::Approval { run_id, approval_id, decision, confirmed } => {
             let run = core.claude.list_runs().into_iter().find(|r| r["id"] == json!(run_id));
@@ -792,16 +869,35 @@ pub async fn handle_callback(core: &Arc<Core>, chat: i64, mid: i64, data: &str) 
             if let Some(tr) = t.bot.lock().unwrap().runs.get_mut(&run_id) {
                 tr.answered.insert(approval_id.clone());
             }
-            if let Err(e) = core.claude.decide(core, &run_id, &approval_id, decision).await {
+            let all = decision == "allowAll";
+            // A command never becomes a rule of Claude Code's own ("Bash(git:*)"): DevHub allows
+            // the next ones itself, so the dangerous ones still come back here.
+            let sent = match (all, ap["input"]["command"].is_null()) {
+                (true, true) => "allowSession",
+                (true, false) => "allow",
+                _ => decision,
+            };
+            if let Err(e) = core.claude.decide(core, &run_id, &approval_id, sent).await {
                 let _ = t.edit(chat, mid, i18n::t("This request has already been answered", "คำขอนี้ตอบไปแล้ว"), None).await;
                 return (i18n::t("Already answered", "ตอบไปแล้ว").into(), Outcome::error(e.1));
             }
             let label = match decision {
                 "deny" => "❌ Deny",
-                "allowSession" => i18n::t("✅ Allow for the session", "✅ Allow ทั้ง session"),
+                "allowAll" => i18n::t("✅ Allow all in this session", "✅ Allow ทั้งหมดใน session นี้"),
                 _ => "✅ Allow",
             };
             let _ = t.edit(chat, mid, &format!("{label} · {}", redact_secrets(&describe(&ap))), None).await;
+            if all {
+                t.bot.lock().unwrap().allow_all.insert(run_id.clone());
+                // The others that wait already, their cards too.
+                for a in run.iter().flat_map(|r| r["approvals"].as_array().into_iter().flatten()).filter(|a| a["id"] != json!(approval_id) && covered(a)) {
+                    let card = t.bot.lock().unwrap().runs.get(&run_id).and_then(|t| t.approvals.get(a["id"].as_str()?).copied());
+                    allow_quietly(core, &run_id, a).await;
+                    if let Some(m) = card.filter(|m| *m > 0) {
+                        let _ = t.edit(chat, m, &format!("{label} · {}", redact_secrets(&describe(a))), None).await;
+                    }
+                }
+            }
             (label.into(), Outcome::ok(format!("{label} {title}")))
         }
     }
@@ -817,14 +913,18 @@ pub async fn follow_events(core: Arc<Core>, cancel: CancellationToken) {
             _ = cancel.cancelled() => return,
             ev = rx.recv() => ev,
         };
+        let lagged = matches!(ev, Err(tokio::sync::broadcast::error::RecvError::Lagged(_)));
         let ev = match ev {
             Ok(ev) => ev,
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Value::Null,
             Err(_) => return,
         };
         let st = core.telegram.st(&core);
         if st.paired_user_id.is_none() || !st.enabled {
             continue;
+        }
+        if lagged {
+            resume_after_lag(&core).await;
         }
         match ev["type"].as_str() {
             Some("claude.item") => on_item(&core, ev["runId"].as_str().unwrap_or(""), &ev["item"]),
@@ -835,6 +935,41 @@ pub async fn follow_events(core: Arc<Core>, cancel: CancellationToken) {
     }
 }
 
+/// Too many events came at once and some are lost: look at the followed runs themselves, or an
+/// approval or the answer would never reach the phone.
+async fn resume_after_lag(core: &Arc<Core>) {
+    let over = |s: &str| matches!(s, "idle" | "ended" | "error");
+    let runs = core.claude.list_runs();
+    let behind: Vec<String> = {
+        let b = core.telegram.bot.lock().unwrap();
+        // One that was over and still is has nothing new; its old answer must not come again.
+        let new = |r: &&Value| b.runs.get(r["id"].as_str().unwrap_or("")).is_some_and(|t| t.live && !(over(&t.state) && over(r["state"].as_str().unwrap_or(""))));
+        runs.iter().filter(new).filter_map(|r| r["id"].as_str().map(str::to_string)).collect()
+    };
+    for id in behind {
+        catch_up(core, &id).await;
+    }
+}
+
+/// The approvals of a run that are not on the phone yet.
+async fn open_approvals(core: &Arc<Core>, run_id: &str) {
+    let run = core.claude.list_runs().into_iter().find(|r| r["id"] == json!(run_id));
+    for a in run.iter().flat_map(|r| r["approvals"].as_array().into_iter().flatten()) {
+        on_approval(core, run_id, a).await;
+    }
+}
+
+/// An approval did not get through (no network, Telegram busy): again a little later, for as long
+/// as Claude waits. Boxed: sending one again can end up here again.
+fn approvals_later(core: &Arc<Core>, run_id: &str) {
+    let (core, run_id) = (core.clone(), run_id.to_string());
+    let again: Pin<Box<dyn Future<Output = ()> + Send>> = Box::pin(async move {
+        tokio::time::sleep(APPROVAL_AGAIN).await;
+        open_approvals(&core, &run_id).await;
+    });
+    tokio::spawn(again);
+}
+
 fn on_item(core: &Arc<Core>, run_id: &str, item: &Value) {
     let schedule = {
         let mut b = core.telegram.bot.lock().unwrap();
@@ -842,10 +977,24 @@ fn on_item(core: &Arc<Core>, run_id: &str, item: &Value) {
             return;
         };
         match item["kind"].as_str() {
+            // Typed in the app: the user is at the computer, the phone stays quiet from here on.
+            Some("user") => {
+                let text = item["text"].as_str().unwrap_or("").trim();
+                if !t.prompts.contains(text) {
+                    t.live = false;
+                }
+                return;
+            }
+            _ if !t.live => return,
+            Some("notice") if item["error"] == true => {
+                t.texts.insert(item["id"].as_str().unwrap_or("").to_string(), format!("⚠️ {}", item["text"].as_str().unwrap_or("")));
+            }
             Some("assistant") => {
                 t.texts.insert(item["id"].as_str().unwrap_or("").to_string(), item["text"].as_str().unwrap_or("").to_string());
             }
-            Some("tool") => t.tools.push(item["name"].as_str().unwrap_or("tool").to_string()),
+            Some("tool") => {
+                t.tools.insert(item["id"].as_str().unwrap_or("").to_string(), item["name"].as_str().unwrap_or("tool").to_string());
+            }
             _ => return,
         }
         if t.timer {
@@ -869,158 +1018,208 @@ fn on_item(core: &Arc<Core>, run_id: &str, item: &Value) {
             };
             t.timer = false;
             t.last_edit = Some(Instant::now());
-            if matches!(t.state.as_str(), "idle" | "ended" | "error") {
+            if !t.live || matches!(t.state.as_str(), "idle" | "ended" | "error") {
                 return;
             }
             let text = t.texts.values().cloned().collect::<Vec<_>>().join("\n\n");
-            let tools: Vec<String> = t.tools.iter().rev().take(5).rev().map(|x| format!("🔧 {x}")).collect();
-            let tools = tools.join("\n");
-            let body = crate::tr!(
+            let tools = t.tool_line();
+            let head = crate::tr!(
                 "⏳ Claude is working · {}\n{}{}",
                 "⏳ Claude กำลังทำงาน · {}\n{}{}",
-                t.project,
+                t.label,
                 if tools.is_empty() { String::new() } else { format!("\n{tools}\n") },
-                if text.is_empty() { String::new() } else { format!("\n{}", js_tail(&text, 1500)) }
+                if text.is_empty() { "" } else { "\n" }
             );
-            (t.chat_id, t.progress_id, js_take(&redact_secrets(&body), TG_MAX_TEXT))
+            // Checked whole: a cut could part a secret from its name.
+            let text = render(&text).safe();
+            let end = text.units();
+            (t.chat_id, t.progress_id, Rich::plain(head).join(text.slice(end.saturating_sub(1500), end)), t.stop_button())
         };
-        let _ = core.telegram.edit(edit.0, edit.1, &edit.2, None).await;
+        let _ = core.telegram.edit_rich(edit.0, edit.1, edit.2, Some(&edit.3)).await;
     });
+}
+
+/// What "Allow all" stands for: every request but a question, a dangerous command (always
+/// confirmed one by one), one DevHub cannot read, and a burst of MCP calls (the sign that something
+/// else gives the orders).
+fn covered(a: &Value) -> bool {
+    a["kind"] != "question" && a["dangerous"] != true && a["unread"] != true && a["burst"] != true
+}
+
+/// Lets a request through because of "Allow all". It is in the command log like a tap.
+async fn allow_quietly(core: &Arc<Core>, run_id: &str, a: &Value) {
+    let aid = a["id"].as_str().unwrap_or("");
+    if let Some(t) = core.telegram.bot.lock().unwrap().runs.get_mut(run_id) {
+        t.answered.insert(aid.to_string());
+    }
+    let o = match core.claude.decide(core, run_id, aid, "allow").await {
+        Ok(()) => Outcome::ok(describe(a)),
+        Err(e) => Outcome::error(e.1),
+    };
+    let user = core.telegram.st(core).paired_user_id.unwrap_or(0);
+    super::Telegram::add_log(core, user, i18n::t("(allow all)", "(allow ทั้งหมด)"), &o);
 }
 
 async fn on_approval(core: &Arc<Core>, run_id: &str, a: &Value) {
     let aid = a["id"].as_str().unwrap_or("").to_string();
-    let (chat, project, kb) = {
+    let (chat, label) = {
         let mut b = core.telegram.bot.lock().unwrap();
         let Some(t) = b.runs.get_mut(run_id) else {
             return;
         };
-        if t.approvals.contains_key(&aid) {
+        if !t.live || t.approvals.contains_key(&aid) {
             return;
         }
         t.approvals.insert(aid.clone(), -1);
-        let (chat, project) = (t.chat_id, t.project.clone());
-        let cb = |b: &mut BotState, d: &'static str| {
-            b.callback(Callback::Approval { run_id: run_id.to_string(), approval_id: aid.clone(), decision: d, confirmed: false })
+        (t.chat_id, t.label.clone())
+    };
+    if core.telegram.bot.lock().unwrap().allow_all.contains(run_id) && covered(a) {
+        return allow_quietly(core, run_id, a).await;
+    }
+    let sent = if a["kind"] == "question" {
+        ask::send(core, chat, run_id, a, &label).await
+    } else {
+        let kb = {
+            let mut b = core.telegram.bot.lock().unwrap();
+            let mut cb = |d: &'static str| b.callback(Callback::Approval { run_id: run_id.to_string(), approval_id: aid.clone(), decision: d, confirmed: false });
+            let mut kb: Keyboard = vec![vec![("✅ Allow".into(), cb("allow")), ("❌ Deny".into(), cb("deny"))]];
+            // Not on a burst: it would let that MCP tool go on without the brake.
+            if a["burst"] != true {
+                kb.push(vec![(i18n::t("✅ Allow all in this session", "✅ Allow ทั้งหมดใน session นี้").into(), cb("allowAll"))]);
+            }
+            kb
         };
-        let mut kb: Keyboard = vec![vec![("✅ Allow".into(), cb(&mut b, "allow")), ("❌ Deny".into(), cb(&mut b, "deny"))]];
-        if a["kind"] == "question" {
-            // One button per option when one tap answers it; otherwise answer in the app.
-            kb = one_tap(a)
-                .and_then(|q| q["options"].as_array())
-                .map(|opts| {
-                    opts.iter()
-                        .enumerate()
-                        .map(|(i, o)| {
-                            let star = if o["recommended"] == true { "⭐ " } else { "" };
-                            let label = js_take(&format!("{star}{}", js_string(o.get("label"))), 60);
-                            vec![(label, b.callback(Callback::Answer { run_id: run_id.to_string(), approval_id: aid.clone(), option: i }))]
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            kb.push(vec![(i18n::t("Skip", "ข้าม").into(), cb(&mut b, "deny"))]);
-        } else if a["input"]["command"].is_null() {
-            kb.push(vec![(i18n::t("Allow for the session", "Allow ทั้ง session").into(), cb(&mut b, "allowSession"))]);
-        }
-        (chat, project, kb)
+        let danger = if a["dangerous"] == true { i18n::t(" · ⚠️ dangerous", " · ⚠️ อันตราย") } else { "" };
+        let head = crate::tr!("🔐 Claude asks for approval · {label}{danger}", "🔐 Claude ขออนุมัติ · {label}{danger}");
+        core.telegram.send(chat, &js_take(&redact_secrets(&format!("{head}\n{}", describe(a))), TG_MAX_TEXT), Some(&kb)).await
     };
-    let danger = if a["dangerous"] == true { i18n::t(" · ⚠️ dangerous", " · ⚠️ อันตราย") } else { "" };
-    let head = match (a["kind"] == "question", one_tap(a).is_some()) {
-        (true, true) => crate::tr!("❓ Claude asks · {project}", "❓ Claude ถาม · {project}"),
-        (true, false) => crate::tr!(
-            "❓ Claude asks · {project} (several questions: answer in the DevHub app)",
-            "❓ Claude ถาม · {project} (หลายข้อ: ตอบในแอป DevHub)"
-        ),
-        _ => crate::tr!("🔐 Claude asks for approval · {project}{danger}", "🔐 Claude ขออนุมัติ · {project}{danger}"),
-    };
-    let text = js_take(&redact_secrets(&format!("{head}\n{}", describe(a))), TG_MAX_TEXT);
-    if let Ok(id) = core.telegram.send(chat, &text, Some(&kb)).await {
-        if let Some(t) = core.telegram.bot.lock().unwrap().runs.get_mut(run_id) {
+    let mut b = core.telegram.bot.lock().unwrap();
+    let Some(t) = b.runs.get_mut(run_id) else { return };
+    match sent {
+        // Answered in the app while it was being sent: `on_run` closes it by this id.
+        Ok(id) => {
             t.approvals.insert(aid, id);
+        }
+        Err(_) => {
+            t.approvals.shift_remove(&aid);
+            t.cards.shift_remove(&aid);
+            approvals_later(core, run_id);
         }
     }
 }
 
 async fn on_run(core: &Arc<Core>, run: &Value) {
     let run_id = run["id"].as_str().unwrap_or("").to_string();
-    let live: HashSet<String> = run["approvals"].as_array().map(|a| a.iter().filter_map(|x| x["id"].as_str().map(str::to_string)).collect()).unwrap_or_default();
+    let live_ids: HashSet<String> = run["approvals"].as_array().map(|a| a.iter().filter_map(|x| x["id"].as_str().map(str::to_string)).collect()).unwrap_or_default();
     let state = run["state"].as_str().unwrap_or("").to_string();
+    // A new session got its id: from now on it is the chosen one, also after a restart.
+    if let Some(sid) = run["sessionId"].as_str() {
+        let st = core.telegram.st(core);
+        let mine = st.paired_chat_id.is_some_and(|c| core.telegram.bot.lock().unwrap().run.get(&c) == Some(&run_id));
+        if mine && st.chosen.as_ref().is_some_and(|c| c.session_id.as_deref() != Some(sid)) {
+            core.telegram.update(core, |s| {
+                // Only if nothing else was chosen in the meantime.
+                if let Some(c) = s.chosen.as_mut().filter(|c| Some(&**c) == st.chosen.as_ref()) {
+                    c.session_id = Some(sid.to_string());
+                }
+            });
+        }
+    }
+    let over = |s: &str| matches!(s, "idle" | "ended" | "error");
     // Answered in the app: close the buttons on the phone.
-    let (chat, closed, prev, project, progress, answer) = {
+    let (chat, closed, prev, label, progress, answer, tools, live, stopped) = {
         let mut b = core.telegram.bot.lock().unwrap();
         let Some(t) = b.runs.get_mut(&run_id) else {
             return;
         };
-        let gone: Vec<(String, i64)> = t.approvals.iter().filter(|(aid, mid)| **mid > 0 && !live.contains(*aid)).map(|(a, m)| (a.clone(), *m)).collect();
+        let gone: Vec<(String, i64)> = t.approvals.iter().filter(|(aid, mid)| **mid > 0 && !live_ids.contains(*aid)).map(|(a, m)| (a.clone(), *m)).collect();
         let mut closed = vec![];
         for (aid, mid) in gone {
             t.approvals.shift_remove(&aid);
+            t.cards.shift_remove(&aid);
             if !t.answered.contains(&aid) {
                 closed.push(mid);
             }
         }
         let prev = std::mem::replace(&mut t.state, state.clone());
         let answer = t.texts.values().cloned().collect::<Vec<_>>().join("\n\n");
-        (t.chat_id, closed, prev, t.project.clone(), t.progress_id, answer)
+        let out = (t.chat_id, closed, prev.clone(), t.label.clone(), t.progress_id, answer, t.tool_line(), t.live, t.stopped);
+        if prev != state && over(&state) {
+            t.texts.clear();
+            t.tools.clear();
+            t.stopped = false;
+        }
+        out
     };
     let tg = &core.telegram;
     for mid in closed {
-        let _ = tg.edit(chat, mid, i18n::t("Answered in the app", "ตอบแล้วในแอป"), None).await;
+        let why = if stopped { i18n::t("⏹ Stopped", "⏹ หยุดแล้ว") } else { i18n::t("Answered in the app", "ตอบแล้วในแอป") };
+        let _ = tg.edit(chat, mid, why, None).await;
     }
-    if prev == state || !matches!(state.as_str(), "idle" | "ended" | "error") {
+    if prev == state {
+        return;
+    }
+    if !over(&state) {
+        // Claude goes on by itself (a background command ended, or a message waited its turn).
+        if live && prev == "idle" {
+            if let Ok(mid) = tg.send(chat, &crate::tr!("⏳ Claude goes on · {label}", "⏳ Claude ทำต่อ · {label}"), None).await {
+                if let Some(t) = tg.bot.lock().unwrap().runs.get_mut(&run_id) {
+                    t.progress_id = mid;
+                }
+            }
+        }
         return;
     }
     // A run that is over is never continued: drop its texts.
     if state != "idle" {
-        tg.bot.lock().unwrap().runs.remove(&run_id);
+        let mut b = tg.bot.lock().unwrap();
+        b.runs.remove(&run_id);
+        b.allow_all.remove(&run_id);
     }
-    if state == "error" {
-        let err = run["error"].as_str().unwrap_or("");
-        let _ = tg.edit(chat, progress, &redact_secrets(&format!("❌ Claude error · {project}\n{err}")), None).await;
+    if !live {
         return;
     }
-    let answer = redact_secrets(answer.trim());
-    let answer = if answer.is_empty() { i18n::t("(no reply text)", "(ไม่มีข้อความตอบกลับ)").to_string() } else { answer };
-    let head = crate::tr!("✅ Done · {project}\n\n", "✅ เสร็จแล้ว · {project}\n\n");
-    if js_len(&head) + js_len(&answer) <= TG_MAX_TEXT {
-        let full = format!("{head}{answer}");
-        if tg.edit(chat, progress, &full, None).await.is_err() {
-            let _ = tg.send(chat, &full, None).await;
+    let end = match state.as_str() {
+        "error" => crate::tr!("❌ Claude error · {label}", "❌ Claude error · {label}"),
+        _ if stopped => crate::tr!("⏹ Stopped · {label}", "⏹ หยุดแล้ว · {label}"),
+        _ => crate::tr!("✅ Done · {label}", "✅ เสร็จแล้ว · {label}"),
+    };
+    // The progress message only keeps what was used: an edit rings no phone, so the answer is a
+    // message of its own.
+    let used = if tools.is_empty() { format!("💬 {label}") } else { format!("💬 {label}\n{tools}") };
+    let _ = tg.edit(chat, progress, &used, None).await;
+    if state == "error" {
+        let _ = tg.send(chat, &js_take(&redact_secrets(&format!("{end}\n{}", run["error"].as_str().unwrap_or(""))), TG_MAX_TEXT), None).await;
+        return;
+    }
+    let answer = if answer.trim().is_empty() { i18n::t("(no reply text)", "(ไม่มีข้อความตอบกลับ)") } else { answer.trim() };
+    // Checked whole, before it is cut into messages: a cut could part a secret from its name.
+    let shown = render(answer);
+    let clean = shown.clone().safe();
+    let hidden = clean.text != shown.text;
+    let parts = Rich::plain(format!("{end}\n\n")).join(clean.clone()).split(TG_MAX_TEXT);
+    if parts.len() <= 3 {
+        for p in parts {
+            let _ = tg.send_rich(chat, p, None).await;
         }
     } else {
-        let parts = split_message(&answer, TG_MAX_TEXT);
-        if parts.len() <= 3 {
-            let note = crate::tr!(
-                "✅ Done · {project} ({} characters, sent as {} messages)",
-                "✅ เสร็จแล้ว · {project} (ยาว {} ตัวอักษร แบ่งส่ง {} ข้อความ)",
-                js_len(&answer),
-                parts.len()
-            );
-            let _ = tg.edit(chat, progress, &note, None).await;
-            for p in parts {
-                let _ = tg.send(chat, &p, None).await;
-            }
-        } else {
-            let _ = tg.edit(chat, progress, &crate::tr!("✅ Done · {project} (long answer, sent as a file)", "✅ เสร็จแล้ว · {project} (คำตอบยาว ส่งเป็นไฟล์)"), None).await;
-            let _ = tg.send_file(chat, "claude-answer.md", answer.into_bytes(), None).await;
-        }
-    }
-    if state == "idle" {
-        let _ = tg.send(
-            chat,
-            i18n::t(
-                "Type a message to keep talking to Claude in this session, or /stop",
-                "พิมพ์ข้อความต่อเพื่อคุยกับ Claude ต่อใน session นี้ หรือ /stop",
-            ),
-            None,
-        ).await;
+        let _ = tg.send(chat, &crate::tr!("{end} (long answer, sent as a file)", "{end} (คำตอบยาว ส่งเป็นไฟล์)"), None).await;
+        // The Markdown as Claude wrote it, unless something in it had to be hidden.
+        let file = if hidden { clean.text } else { redact_secrets(answer) };
+        let _ = tg.send_file(chat, "claude-answer.md", file.into_bytes(), None).await;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_mcp_approval_says_what_it_would_do() {
+        let a = |tool: &str| describe(&json!({ "tool": tool, "title": "Claude wants to use it", "input": { "title": "Weekly notes" } }));
+        assert!(a("mcp__notion__API-patch-page").contains(r#"{"title":"Weekly notes"}"#));
+        assert_eq!(a("WebFetch"), "Claude wants to use it");
+    }
 
     #[test]
     fn flags_dangerous_bash() {
@@ -1030,6 +1229,16 @@ mod tests {
         assert!(bash("sudo ls"));
         assert!(bash("git reset --hard HEAD~1"));
         assert!(bash("DROP TABLE users"));
+        // Judged on what runs, not on how it is written.
+        for c in [
+            "git -C ../api push origin main", "git -c a.b=c push", "find . -name '*.log' | xargs rm", "find . -delete",
+            "git branch -D old", "git reset -q --hard", "cd x && 'rm' a", "bash -c 'git -C x clean -fd'", "x=rm; $x a",
+        ] {
+            assert!(bash(c), "{c}");
+        }
+        for c in ["git -C ../api status", "git branch -d done", "git log --grep push", "find . -name x", "echo hi | xargs ls"] {
+            assert!(!bash(c), "{c}");
+        }
         assert!(!bash("pnpm test"));
         assert!(!is_dangerous(json!({ "file_path": "rm x" }).as_object().unwrap()));
         assert!(bash(&format!("{}\nsudo reboot", "echo hi\n".repeat(400))));
@@ -1040,8 +1249,6 @@ mod tests {
     fn js_helpers() {
         assert_eq!(js_num(&json!(168.0)), "168");
         assert_eq!(js_num(&json!(167.5)), "167.5");
-        assert_eq!(js_tail("abcdef", 3), "def");
-        assert_eq!(js_tail("ab", 3), "ab");
         assert_eq!(describe(&json!({ "title": "t", "input": { "command": "ls" } })), "t\nls");
         assert_eq!(describe(&json!({ "title": "t", "input": { "command": "", "file_path": "x" } })), "t");
         assert_eq!(describe(&json!({ "title": "t", "input": { "file_path": "a.ts" } })), "t\na.ts");

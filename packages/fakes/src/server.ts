@@ -88,6 +88,14 @@ const server = createServer((req, res) => {
           telegram.say(String(b.text), who(b.from), Number(b.secondsAgo ?? 0));
           return send({ ok: true });
         }
+        if (path === '/_control/telegram/photo') {
+          telegram.photo(String(b.text), who(b.from));
+          return send({ ok: true });
+        }
+        if (path === '/_control/telegram/break') {
+          telegram.breaks(String(b.method), Number(b.times), String(b.text ?? ''));
+          return send({ ok: true });
+        }
         if (path === '/_control/telegram/busy') {
           telegram.busy();
           return send({ ok: true });
@@ -100,6 +108,7 @@ const server = createServer((req, res) => {
           return send(telegram.to(Number(b.chatId ?? FAKE_OWNER.id)));
         if (path === '/_control/telegram/all') return send(telegram.sent);
         if (path === '/_control/telegram/polls') return send(telegram.polls);
+        if (path === '/_control/telegram/commands') return send(telegram.commands);
         if (path === '/_control/telegram/chat') {
           // A message from the owner in a group chat (must be refused).
           telegram.group(String(b.text), who(b.from));

@@ -45,7 +45,8 @@
 .sess-row {
   position: relative;
 }
-.sess-del {
+.sess-del,
+.sess-del:disabled {
   position: absolute;
   right: 4px;
   top: 6px;

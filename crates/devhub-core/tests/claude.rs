@@ -655,3 +655,67 @@ async fn the_sidecar_rests_when_nothing_uses_it() {
     let mine = runs.as_array().unwrap().iter().find(|r| r["id"] == id).unwrap();
     assert!(mine["state"] != "error" && mine["state"] != "ended", "{mine}");
 }
+
+#[tokio::test]
+async fn a_burst_of_mcp_calls_asks_in_auto_mode_too() {
+    let t = setup();
+    let pid = t.project().await;
+    let search = r#"notion API-post-search {"query":"weekly notes"}"#;
+    let id = t.start(json!({ "projectId": pid, "prompt": search, "mode": "auto" })).await;
+    let idle = |n: usize| {
+        let (t, id) = (&t, id.clone());
+        async move { until(|| (t.tools(&id).len() == n && t.last_run(&id)?["state"] == "idle").then_some(())).await }
+    };
+    let send = |text: &'static str| {
+        let (t, id) = (&t, id.clone());
+        async move { assert_eq!(call(&t.core, "POST", &format!("/claude/runs/{id}/messages"), Some(json!({ "text": text }))).await.0, 200) }
+    };
+    idle(1).await;
+    for n in 2..=40 {
+        send(search).await;
+        idle(n).await;
+    }
+    assert!(!serde_json::to_string(&*t.events.lock().unwrap()).unwrap().contains("claude.approval"), "normal use is not asked about");
+
+    send(search).await;
+    let a = until(|| t.last_run(&id).and_then(|r| r["approvals"].get(0).cloned())).await;
+    assert!(a["reason"].as_str().unwrap().contains("41 times"), "{a}");
+    assert_eq!(a["input"]["query"], "weekly notes");
+    let decide = |a: &Value, d: &'static str| {
+        let (t, path) = (&t, format!("/claude/runs/{id}/approvals/{}", a["id"].as_str().unwrap()));
+        async move { call(&t.core, "POST", &path, Some(json!({ "decision": d }))).await }
+    };
+    let (st, b) = decide(&a, "deny").await;
+    assert!(st < 300, "{st} {b}");
+    idle(41).await;
+    assert_eq!(t.tools(&id).pop().unwrap()["status"], "denied");
+
+    // Still in the same minute: asked again, and let go on for the session.
+    send(search).await;
+    let a = until(|| t.last_run(&id).and_then(|r| r["approvals"].get(0).cloned())).await;
+    decide(&a, "allowSession").await;
+    idle(42).await;
+    send(search).await;
+    idle(43).await;
+    assert_eq!(t.tools(&id).pop().unwrap()["status"], "ok");
+}
+
+/// A folder with its own Claude Code settings: nothing starts there before the user says so.
+#[tokio::test]
+async fn a_folder_with_its_own_settings_waits_for_trust() {
+    let t = setup();
+    std::fs::write(t.dir.path().join(".mcp.json"), "{}").unwrap();
+    let (st, p) = call(&t.core, "POST", "/claude/projects", Some(json!({ "path": t.path() }))).await;
+    assert_eq!((st, &p["untrusted"]), (201, &json!([".mcp.json"])));
+    let id = &p["id"];
+    let start = || Some(json!({ "projectId": id, "prompt": "hello", "mode": "default" }));
+    for (method, path, body) in [("GET", format!("/claude/projects/{id}/models"), None), ("POST", "/claude/runs".into(), start())] {
+        let (st, r) = call(&t.core, method, &path, body).await;
+        assert_eq!(st, 409, "{path} {r}");
+        assert!(r["message"].as_str().unwrap().contains(".mcp.json"), "{r}");
+    }
+    let (st, p) = call(&t.core, "POST", &format!("/claude/projects/{id}/trust"), None).await;
+    assert_eq!((st, &p["untrusted"]), (200, &json!([])));
+    assert_eq!(call(&t.core, "GET", &format!("/claude/projects/{id}/models"), None).await.0, 200);
+    assert_eq!(call(&t.core, "POST", "/claude/runs", start()).await.0, 201);
+}

@@ -613,7 +613,7 @@ async fn do_scan(core: &Core) -> R<()> {
     };
 
     let projects: Vec<Value> = crate::claude::Claude::projects(core)
-        .map(|l| l.iter().map(crate::claude::Project::json).collect())
+        .map(|l| l.iter().map(|p| json!({ "id": p.id, "path": p.path })).collect())
         .unwrap_or_default();
     let since = dates::plus_ms(now_local().timestamp(), -120 * 86_400_000);
     let since_iso = since.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();

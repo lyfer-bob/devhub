@@ -34,7 +34,7 @@ use std::sync::Arc;
 pub use events::Events;
 pub use http::{Body, Request, Response};
 
-/// Version reported by `/health`.
+/// The number of this version; `Core::version` is what the user sees.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub struct CoreConfig {
@@ -93,6 +93,8 @@ pub struct Core {
     pub api: api::Api,
     pub claude: claude::Claude,
     pub telegram: telegram::Telegram,
+    /// Set by the desktop app when it was not built by the release workflow.
+    pub prerelease: std::sync::OnceLock<()>,
     pub(crate) started_at: String,
     pub(crate) data_dir: PathBuf,
     /// What the last `.env` load did (key names only).
@@ -137,12 +139,20 @@ impl Core {
             claude: claude::Claude::new(&services.claude),
             telegram: telegram::Telegram::new(services.telegram.clone()),
             events,
+            prerelease: Default::default(),
             started_at: now_iso(),
             data_dir: data_dir.to_path_buf(),
             env: Default::default(),
         });
         core.claude.bind(&core);
+        claude::trust::init(&core);
         core
+    }
+
+    /// "1.3.0" for a published release, "1.3.0 (pre-release)" for a build made before it.
+    pub fn version(&self) -> String {
+        let mark = if self.prerelease.get().is_some() { " (pre-release)" } else { "" };
+        format!("{VERSION}{mark}")
     }
 
     /// Starts background work (calendar and GitHub refresh, dashboard scan, Claude Code
@@ -184,7 +194,7 @@ impl Core {
         match (method.as_str(), path) {
             ("GET", "/health") => Response::json(
                 200,
-                serde_json::json!({ "ok": true, "version": VERSION, "startedAt": self.started_at }),
+                serde_json::json!({ "ok": true, "version": self.version(), "startedAt": self.started_at }),
             ),
             ("GET", "/settings") => settings::get(&self.db),
             ("PATCH", "/settings") => settings::patch(&self.db, &req.body),
@@ -358,6 +368,10 @@ mod tests {
         let h = c.handle(req("get", "/health", Body::None)).await;
         assert_eq!(h.status, 200);
         assert_eq!(h.json.as_ref().unwrap()["ok"], json!(true));
+        assert_eq!(h.json.as_ref().unwrap()["version"], json!(VERSION));
+        c.prerelease.set(()).unwrap();
+        let h = c.handle(req("GET", "/health", Body::None)).await;
+        assert_eq!(h.json.as_ref().unwrap()["version"], json!(format!("{VERSION} (pre-release)")));
         let s = c.handle(req("PATCH", "/settings", Body::Json(json!({ "claudeUpdate": false })))).await;
         assert_eq!(s.json, Some(json!({ "claudeUpdate": false, "language": "en", "personFilter": { "pages": {} } })));
         assert_eq!(c.handle(req("GET", "/a/../settings", Body::None)).await.status, 400);

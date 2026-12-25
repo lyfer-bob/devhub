@@ -1,3 +1,6 @@
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
 import { E2E_TOKEN } from '../playwright.config';
 
@@ -55,6 +58,62 @@ test('connect the bot, pair with the code, then use it from the phone', async ({
     text: string;
   }[];
   expect(sent.some((m) => m.text.startsWith('DevHub commands'))).toBe(true);
+});
+
+type Msg = {
+  text: string;
+  messageId: number;
+  keyboard: { text: string; callback_data: string }[][] | null;
+};
+
+test('phone: type, tap the session, answer questions by tapping; the app shows the same session', async ({
+  page,
+  request,
+}) => {
+  const dir = mkdtempSync(join(tmpdir(), 'devhub-tg-'));
+  const added = await request.post('/api/claude/projects', { headers, data: { path: dir } });
+  const project = (await added.json()) as { id: number; name: string };
+  const sent = async () =>
+    (await (await request.get('/api/telegram/fake/sent', { headers })).json()) as Msg[];
+  /** Waits for the newest message with this text, then taps one of its buttons. */
+  const tap = async (part: string, button: string) => {
+    let data = '';
+    let messageId = 0;
+    await expect
+      .poll(async () => {
+        const m = (await sent()).findLast((x) => x.text.includes(part));
+        const b = m?.keyboard?.flat().find((x) => x.text.includes(button));
+        data = b?.callback_data ?? '';
+        messageId = m?.messageId ?? 0;
+        return data;
+      })
+      .not.toBe('');
+    await request.post('/api/telegram/fake/tap', { headers, data: { data, messageId } });
+  };
+  await say(request, '/new');
+  // With one project /new needs no choice; other tests may have left more.
+  await expect.poll(async () => (await sent()).at(-1)?.text).toMatch(/in which project|Just type/);
+  if ((await sent()).at(-1)!.text.includes('in which project'))
+    await tap('in which project', project.name);
+  await expect.poll(async () => (await sent()).at(-1)?.text).toContain('Just type');
+  await say(request, 'ask many');
+  await tap('Question 1 of 2', 'next-major');
+  await tap('Question 2 of 2', 'Unit');
+  await tap('✅ A. Unit', 'Next');
+  await tap('Send these answers?', 'Send answer');
+  await expect
+    .poll(async () => (await sent()).some((m) => m.text.startsWith('✅ Done')))
+    .toBe(true);
+
+  await open(page, '/telegram');
+  await expect(page.getByTestId('tg-log')).toContainText('answered: next-major · Unit');
+  // It is an ordinary session of the app, in Auto mode.
+  const runs = (await (await request.get('/api/claude/runs', { headers })).json()) as {
+    projectId: number;
+    mode: string;
+  }[];
+  expect(runs.find((r) => r.projectId === project.id)?.mode).toBe('auto');
+  await request.delete(`/api/claude/projects/${project.id}`, { headers });
 });
 
 test('the sprint summary is off at first; the switch and the time are kept', async ({ page }) => {

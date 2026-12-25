@@ -44,6 +44,8 @@ jobs:
         working-directory: apps/desktop
         env:
           CI: 'true'
+          # Without it the app calls itself "X.Y.Z (pre-release)".
+          DEVHUB_RELEASE: ${{ github.ref_type == 'tag' && '1' || '' }}
         run: pnpm exec tauri build
       - name: Smoke test (core ready, UI reached the core, clean exit)
         shell: bash
@@ -62,6 +64,12 @@ jobs:
           cat smoke.log
           grep -q "core ready" smoke.log
           grep -q "first IPC" smoke.log
+          # A release says its plain version, any other build says it is not one.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            grep -q "DevHub ${GITHUB_REF_NAME#v}, core ready" smoke.log
+          else
+            grep -q "(pre-release), core ready" smoke.log
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: devhub-${{ matrix.os }}

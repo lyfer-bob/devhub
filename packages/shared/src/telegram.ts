@@ -31,23 +31,18 @@ export const TG_COMMANDS: TgCommand[] = [
     ['Current branch, latest commit, ahead/behind', 'branch ปัจจุบัน, commit ล่าสุด, ahead/behind'],
     ['<repo>', '<repo>'],
   ),
+  cmd('/sessions', ['Choose the Claude session to talk to', 'เลือก Claude session ที่จะคุย']),
+  cmd('/new', ['Start a new Claude session', 'เริ่ม Claude session ใหม่']),
   cmd(
     '/claude',
-    ['Run Claude Code with Allow / Deny buttons', 'สั่ง Claude Code พร้อมปุ่ม Allow / Deny'],
+    ['New session and first message in one line', 'เริ่ม session ใหม่พร้อมคำสั่งในบรรทัดเดียว'],
     ['<project> <prompt>', '<project> <คำสั่ง>'],
   ),
-  cmd('/sessions', ['Latest Claude sessions', 'Claude session ล่าสุด']),
-  cmd(
-    '/resume',
-    ['Continue an earlier session', 'ทำ session เดิมต่อ'],
-    ['<id> <prompt>', '<id> <คำสั่ง>'],
-  ),
-  cmd(
-    '/mode',
-    ['Change the permission mode (needs confirmation)', 'เปลี่ยน permission mode (ต้องยืนยัน)'],
-    ['<default|acceptEdits|plan>', '<default|acceptEdits|plan>'],
-  ),
-  cmd('/stop', ['Stop the Claude run started from Telegram', 'หยุด Claude ที่สั่งจาก Telegram']),
+  cmd('/mode', [
+    'How freely Claude works from the phone (auto at first)',
+    'ให้ Claude ทำงานเองแค่ไหนเมื่อสั่งจากมือถือ (เริ่มต้น auto)',
+  ]),
+  cmd('/stop', ['Stop Claude', 'หยุด Claude']),
   cmd('/help', ['All commands', 'คำสั่งทั้งหมด']),
 ];
 

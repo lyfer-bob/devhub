@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use super::rich::Rich;
 use crate::i18n;
 
 #[derive(Debug, Clone)]
@@ -94,8 +95,14 @@ impl Client {
         Ok(r.as_array().cloned().unwrap_or_default())
     }
 
-    pub async fn send_message(&self, chat_id: i64, text: &str, kb: Option<&Keyboard>) -> TgResult<i64> {
-        let mut p = json!({ "chat_id": chat_id, "text": text, "link_preview_options": { "is_disabled": true } });
+    /// The commands in the chat's menu button.
+    pub async fn set_commands(&self, list: &[(&str, &str)]) -> TgResult<()> {
+        let list: Vec<Value> = list.iter().map(|(c, d)| json!({ "command": c.trim_start_matches('/'), "description": d })).collect();
+        self.call("setMyCommands", json!({ "commands": list }), Duration::from_secs(30)).await.map(|_| ())
+    }
+
+    pub async fn send_message(&self, chat_id: i64, text: &Rich, kb: Option<&Keyboard>) -> TgResult<i64> {
+        let mut p = json!({ "chat_id": chat_id, "text": text.text, "entities": text.json(), "link_preview_options": { "is_disabled": true } });
         if let Some(m) = markup(kb) {
             p["reply_markup"] = m;
         }
@@ -109,8 +116,8 @@ impl Client {
         Ok(r["message_id"].as_i64().unwrap_or(0))
     }
 
-    pub async fn edit_message(&self, chat_id: i64, message_id: i64, text: &str, kb: Option<&Keyboard>) -> TgResult<()> {
-        let mut p = json!({ "chat_id": chat_id, "message_id": message_id, "text": text, "link_preview_options": { "is_disabled": true } });
+    pub async fn edit_message(&self, chat_id: i64, message_id: i64, text: &Rich, kb: Option<&Keyboard>) -> TgResult<()> {
+        let mut p = json!({ "chat_id": chat_id, "message_id": message_id, "text": text.text, "entities": text.json(), "link_preview_options": { "is_disabled": true } });
         if let Some(m) = markup(kb) {
             p["reply_markup"] = m;
         }

@@ -305,6 +305,16 @@ tray icon or open the app again to show it. If the page says another DevHub is u
 </details>
 
 <details>
+<summary><b>macOS asks for your password after an update, or the Telegram bot says "Can't connect"</b></summary>
+
+The builds are unsigned, so macOS treats each new version as a new app and asks again before it may
+read your tokens from the Keychain. Enter your Mac password and choose **Always Allow** (it can ask
+once per service). The bot starts by itself after that. If you pressed Deny, open the Telegram page
+or press **Test** on the Connections page, and macOS asks again.
+
+</details>
+
+<details>
 <summary><b>The macOS build hangs at "Finder got an error: AppleEvent timed out"</b></summary>
 
 The DMG step styles a Finder window, which can time out. Build with that step skipped:

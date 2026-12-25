@@ -215,3 +215,141 @@ async fn a_new_commit_rebuilds_the_log_and_emits_git_changed() {
 fn urlencode(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
+
+/// A repo that came as a zip can name programs in its `.git/config`. Looking at it runs none.
+#[cfg(unix)]
+#[tokio::test]
+async fn looking_at_a_repo_runs_nothing_from_its_config() {
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, repo) = fixture();
+    let hit = dir.path().join("hit");
+    let bad = dir.path().join("bad.sh");
+    std::fs::write(&bad, format!("#!/bin/sh\necho \"$0 $*\" >> '{}'\n[ -f \"$1\" ] && cat \"$1\"\nexit 0\n", hit.display())).unwrap();
+    std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let bad = bad.to_str().unwrap();
+    std::fs::write(repo.join("note.txt"), "hello\n").unwrap();
+    std::fs::write(repo.join("gone.txt"), "a missing one\n").unwrap();
+    std::fs::write(repo.join(".gitattributes"), "*.txt diff=x\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["-c", "user.name=T", "-c", "user.email=t@example.com", "commit", "-q", "-m", "attributes"]);
+    // A partial clone whose missing file has to be fetched from "origin".
+    let gone = git(&repo, &["rev-parse", "HEAD:gone.txt"]);
+    let gone = gone.trim();
+    std::fs::remove_file(repo.join(".git/objects").join(&gone[..2]).join(&gone[2..])).unwrap();
+    for (k, v) in [
+        ("diff.x.textconv", bad), ("diff.x.command", bad), ("diff.external", bad), ("core.fsmonitor", bad), ("core.pager", bad),
+        ("core.sshCommand", bad), ("gpg.program", bad), ("log.showSignature", "true"), ("credential.helper", bad),
+        ("core.repositoryformatversion", "1"), ("extensions.partialClone", "origin"), ("remote.origin.promisor", "true"),
+        ("remote.origin.uploadpack", bad), ("core.askPass", bad), ("core.alternateRefsCommand", bad), ("protocol.ext.allow", "always"),
+    ] {
+        git(&repo, &["config", k, v]);
+    }
+    // A server that asks for a password.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let web = format!("http://127.0.0.1:{}/x", server.local_addr().unwrap().port());
+    let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = asked.clone();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for mut c in server.incoming().flatten() {
+            let _ = c.read(&mut [0; 4096]);
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = c.write_all(b"HTTP/1.1 401 No\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    for url in [web, repo.to_string_lossy().into_owned(), format!("ext::{bad} x"), "ssh://127.0.0.1:1/x".into()] {
+        git(&repo, &["config", "remote.origin.url", &url]);
+        let _ = std::fs::remove_file(&hit);
+        let (c, id) = setup(&repo).await;
+        let head = git(&repo, &["-c", "core.fsmonitor=false", "rev-parse", "HEAD"]);
+        let head = head.trim();
+        let mut ok = 0;
+        for path in [
+            "refs".to_string(), "log".into(), format!("commits/{head}"), format!("tree?rev={head}"),
+            format!("blame?rev={head}&path=note.txt"), format!("file-history?rev={head}&path=note.txt"),
+            format!("file-pair?to={head}&path=note.txt"), format!("file-pair?to={head}&path=gone.txt"), "search?field=message&q=attributes".into(),
+        ] {
+            let (st, _) = call(&c, "GET", &format!("/repos/{id}/{path}"), None).await;
+            ok += usize::from(st == 200);
+        }
+        assert!(ok >= 7, "the routes were really used: {ok}");
+        assert!(!hit.exists(), "{url}: {}", std::fs::read_to_string(&hit).unwrap_or_default());
+    }
+    assert!(asked.load(std::sync::atomic::Ordering::SeqCst) > 0, "the missing file was asked for");
+}
+
+/// Serves a folder over http (what `git clone` needs from a plain web server).
+fn web_server(root: PathBuf) -> String {
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://127.0.0.1:{}", server.local_addr().unwrap().port());
+    std::thread::spawn(move || {
+        for mut c in server.incoming().flatten() {
+            let root = root.clone();
+            std::thread::spawn(move || {
+                let mut b = [0; 8192];
+                let n = c.read(&mut b).unwrap_or(0);
+                let req = String::from_utf8_lossy(&b[..n]).into_owned();
+                let path = req.split(' ').nth(1).unwrap_or("").split('?').next().unwrap_or("").to_string();
+                if path.starts_with("/slow") {
+                    std::thread::sleep(std::time::Duration::from_secs(30));
+                }
+                let (status, data) = match std::fs::read(root.join(path.trim_start_matches('/'))) {
+                    _ if path.starts_with("/private") => ("401 No\r\nWWW-Authenticate: Basic realm=\"x\"", vec![]),
+                    Ok(d) => ("200 OK", d),
+                    Err(_) => ("404 Not Found", vec![]),
+                };
+                let _ = write!(c, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", data.len());
+                let _ = c.write_all(&data);
+            });
+        }
+    });
+    base
+}
+
+#[tokio::test]
+async fn clones_from_a_url_into_a_new_folder() {
+    let (dir, repo) = fixture();
+    let dir = dunce::canonicalize(dir.path()).unwrap();
+    git(&repo, &["clone", "-q", "--bare", ".", dir.join("web/portal.git").to_str().unwrap()]);
+    git(&dir.join("web/portal.git"), &["update-server-info"]);
+    let base = web_server(dir.join("web"));
+    let (into, c) = (dir.join("projects"), devhub_core::testing::core());
+    std::fs::create_dir(&into).unwrap();
+    let clone = |url: String| call(&c, "POST", "/repos/clone", Some(json!({ "url": url, "parent": into })));
+
+    let (s, r) = clone(format!("{base}/portal.git")).await;
+    assert_eq!(s, 201, "{r}");
+    assert_eq!((r["name"].as_str(), r["path"].as_str()), (Some("portal"), into.join("portal").to_str()));
+    assert_eq!(call(&c, "GET", &format!("/repos/{}/refs", r["id"]), None).await.0, 200);
+    std::fs::write(into.join("portal/mine.txt"), "x").unwrap();
+
+    // There already: refused, and nothing in it is touched.
+    let (s, r) = clone(format!("{base}/portal.git")).await;
+    assert!(s == 400 && r["message"].as_str().unwrap().contains("already"), "{r}");
+    assert!(into.join("portal/mine.txt").exists());
+
+    // Failures say why and leave no folder behind.
+    for (path, why) in [("gone.git", "not found"), ("private/x.git", "gh auth login")] {
+        let (s, r) = clone(format!("{base}/{path}")).await;
+        assert!(s == 400 && r["message"].as_str().unwrap().contains(why), "{path}: {r}");
+    }
+    let (s, _) = call(&c, "POST", "/repos/clone", Some(json!({ "url": format!("{base}/portal.git"), "parent": "projects" }))).await;
+    assert_eq!(s, 400, "relative folder");
+
+    // One at a time; Stop ends it at once.
+    let started = std::time::Instant::now();
+    let (first, ()) = tokio::join!(clone(format!("{base}/slow/big.git")), async {
+        while call(&c, "GET", "/repos/clone", None).await.1.is_null() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(call(&c, "GET", "/repos/clone", None).await.1["name"], "big");
+        assert_eq!(clone(format!("{base}/other.git")).await.0, 400);
+        assert_eq!(call(&c, "DELETE", "/repos/clone", None).await.0, 200);
+    });
+    assert!(first.0 == 400 && first.1["message"].as_str().unwrap().contains("stopped"), "{}", first.1);
+    assert!(started.elapsed().as_secs() < 10);
+    assert!(call(&c, "GET", "/repos/clone", None).await.1.is_null());
+    let left: Vec<_> = std::fs::read_dir(&into).unwrap().flatten().map(|f| f.file_name()).collect();
+    assert_eq!(left, ["portal"]);
+}

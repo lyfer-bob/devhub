@@ -58,8 +58,9 @@ pub struct Check {
     pub git_changes_repo: bool,
 }
 
-/// The hard deny rules only (the canUseTool path re-checks these).
-pub fn deny_reason(tool: &str, input: &Map<String, Value>, cwd: Option<&Path>) -> Option<&'static str> {
+/// The hard deny rules only.
+#[cfg(test)]
+fn deny_reason(tool: &str, input: &Map<String, Value>, cwd: Option<&Path>) -> Option<&'static str> {
     check(tool, input, cwd).deny
 }
 

@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.3.0 — 2026-12-25
+
+- **Telegram: talk to Claude without commands.** Tap a session once (`/sessions`, or type first and
+  tap where it goes), then just type. No more session ids; `/resume` is gone, `/new`
+  starts a new session, and the chat's menu button lists the commands.
+- **Telegram: no more Allow for every command.** Claude works from the phone in Auto mode, as in the
+  app. If it is unsure about one, the message now also has **Allow all in this session**. Dangerous
+  commands (push, delete, …) and ones DevHub cannot read are still confirmed one by one. `/mode` changes the mode with a tap,
+  `/mode auto` at once.
+- **Telegram: answer Claude's questions by tapping**, also several at once: options with their
+  explanation, several picks, your own words, then **Send answer** or **Change an answer**.
+- **Telegram**: a **Stop** button while Claude works, a short progress message, the answer as a
+  message of its own (so the phone rings), and a session at work in the app can be picked up on the
+  phone.
+- **Telegram: Claude's answers are formatted**: bold, code, links and lists instead of `**` and
+  backticks. Tables become lists, which fit a phone.
+- **Git: clone from a URL.** Add repo → **Clone from URL**: paste an https or SSH address (or a GitHub
+  page), pick the folder to put it in, and follow the progress or stop it. Private repos use the
+  sign-in your git or GitHub CLI already has. Submodules are not fetched.
+- A build made on your own machine now says **(pre-release)** after its version, so it is not mistaken
+  for the published release.
+- **Fixed**: the Telegram bot stayed off when DevHub opened while macOS was still asking for your
+  Keychain password, as it does after an update. The Telegram page now says why, and the bot starts
+  by itself once the password is entered.
+- **Fixed**: an approval that did not reach the phone (no network for a moment) is sent again.
+- **Fixed**: after **Unpair**, a Claude run still open kept writing to the old phone.
+- **Security**: passwords written in bold, as code or in JSON are now hidden in Telegram messages and
+  files too. A picture's caption is no longer sent to Claude as if it were the whole message.
+- **Fixed**: a faint delete button lay over the name of a session while Claude was working in it.
+- **Fixed**: the bot also stayed off when there was no network yet as DevHub opened. It now keeps
+  trying.
+- **Claude: a brake on MCP servers.** If Claude calls tools of your MCP servers more than 40 times
+  within a minute, for example because a text it read told it to, DevHub asks you before it goes on,
+  in Auto mode too. Normal use is not asked about. Approval messages in Telegram now also show what
+  an MCP tool is about to do.
+- **Security: "Do you trust this folder?"** A project folder can bring its own Claude Code settings,
+  MCP servers or git hooks that run programs on your computer. DevHub now asks once before Claude
+  starts in such a folder. Projects you already have, and folders you trusted in Claude Code, are
+  not asked about.
+- **Security**: looking at a repo on the Git page no longer runs programs named in that repo's own
+  git settings (a zip or a shared folder can bring those, a clone does not).
+
 ## 1.2.0 — 2026-12-24
 
 - **Sprint points on your phone**: turn it on on the Telegram page and the bot sends you your own

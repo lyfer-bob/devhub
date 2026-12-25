@@ -34,7 +34,8 @@ edit since the review means going back to step 3.
   `crates/devhub-testserver/Cargo.toml`, then `cargo metadata --offline > /dev/null` to update
   `Cargo.lock`
 - the version badge in `README.md`, and the version under the name in the sidebar of
-  `docs/demo.html` (the app itself reads its version from the core)
+  `docs/demo.html` (the app itself reads its version from the core; until the tag is built, a local
+  build shows it as `X.Y.Z (pre-release)`)
 - `CHANGELOG.md`: rename **Unreleased** to `X.Y.Z — YYYY-MM-DD`. Write what changed for the
   person using the app, including anything removed.
 

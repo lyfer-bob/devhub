@@ -12,6 +12,8 @@ export const ClaudeProject = z.object({
   path: z.string(),
   name: z.string(),
   addedAt: z.string(),
+  /** Its own settings that can run programs; not empty: Claude waits until the user trusts it. */
+  untrusted: z.array(z.string()),
 });
 export type ClaudeProject = z.infer<typeof ClaudeProject>;
 

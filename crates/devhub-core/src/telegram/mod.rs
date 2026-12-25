@@ -4,11 +4,17 @@
 //! sent (security rule 6). Same routes and JSON as the old Node `/telegram` module.
 
 pub mod api;
+pub mod ask;
 pub mod bot;
 pub mod daily;
+pub mod rich;
+pub mod sessions;
 pub mod summary;
 pub mod text;
 
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,9 +26,10 @@ use tokio_util::sync::CancellationToken;
 use crate::api::model::js_take;
 use crate::dates::{iso_ms, now_ms};
 use crate::i18n;
-use crate::secrets::names;
+use crate::secrets::{names, SecretError};
 use crate::{Body, Core, Response};
 use api::{Client, Keyboard, TgError};
+use rich::Rich;
 use text::{mask_id, redact_secrets};
 
 const STATE_KEY: &str = "telegram.state";
@@ -38,11 +45,13 @@ pub struct TelegramOpts {
     pub poll_timeout: u64,
     /// How often the clock is looked at for the sprint summary.
     pub tick: Duration,
+    /// First wait before the keychain is read again after it refused (then 4 and 16 times this).
+    pub retry: Duration,
 }
 
 impl Default for TelegramOpts {
     fn default() -> Self {
-        Self { base: "https://api.telegram.org".into(), poll_timeout: 50, tick: Duration::from_secs(15) }
+        Self { base: "https://api.telegram.org".into(), poll_timeout: 50, tick: Duration::from_secs(15), retry: Duration::from_secs(30) }
     }
 }
 
@@ -55,11 +64,15 @@ pub struct Persisted {
     pub paired_chat_id: Option<i64>,
     pub paired_name: Option<String>,
     pub offset: i64,
+    /// The Claude session plain messages go to.
+    pub chosen: Option<sessions::Chosen>,
+    /// Permission mode of runs from the phone; none = auto.
+    pub mode: Option<String>,
 }
 
 impl Default for Persisted {
     fn default() -> Self {
-        Self { enabled: true, bot: None, paired_user_id: None, paired_chat_id: None, paired_name: None, offset: 0 }
+        Self { enabled: true, bot: None, paired_user_id: None, paired_chat_id: None, paired_name: None, offset: 0, chosen: None, mode: None }
     }
 }
 
@@ -85,6 +98,11 @@ pub struct Telegram {
     pairing: Mutex<Option<Pairing>>,
     status: Mutex<Status>,
     running: tokio::sync::Mutex<Option<Running>>,
+    /// Goes up with every start and stop, so a start that waited for the keychain knows it is old.
+    turn: AtomicU64,
+    /// The keychain refused the token: `unlocked` wakes the retry as soon as someone can read it.
+    locked: AtomicBool,
+    unlocked: tokio::sync::Notify,
     client: Mutex<Option<Client>>,
     pub(crate) bot: Mutex<bot::BotState>,
     clock: summary::State,
@@ -114,6 +132,9 @@ impl Telegram {
             pairing: Mutex::new(None),
             status: Mutex::new(Status { polling: "off", error: None }),
             running: tokio::sync::Mutex::new(None),
+            turn: AtomicU64::new(0),
+            locked: AtomicBool::new(false),
+            unlocked: tokio::sync::Notify::new(),
             client: Mutex::new(None),
             bot: Mutex::new(bot::BotState::default()),
             clock: summary::State::default(),
@@ -132,24 +153,35 @@ impl Telegram {
         g.clone().unwrap()
     }
 
-    fn update(&self, core: &Core, f: impl FnOnce(&mut Persisted)) {
-        let mut s = self.st(core);
-        f(&mut s);
-        let _ = core.db.put_setting(STATE_KEY, &serde_json::to_value(&s).unwrap_or_default());
-        *self.st.lock().unwrap() = Some(s);
+    pub(crate) fn update(&self, core: &Core, f: impl FnOnce(&mut Persisted)) {
+        self.st(core); // read it from the disk first
+        // Held to the end: the poll, the event task and the app all write here.
+        let mut g = self.st.lock().unwrap();
+        let s = g.get_or_insert_with(Persisted::default);
+        f(s);
+        let _ = core.db.put_setting(STATE_KEY, &serde_json::to_value(&*s).unwrap_or_default());
     }
 
     fn changed(core: &Core) {
         core.events.emit(json!({ "type": "telegram.changed" }));
     }
 
-    fn has_token(core: &Core) -> bool {
-        matches!(core.secrets.get(names::TELEGRAM_TOKEN), Ok(Some(_)))
+    /// The saved token. `Err` = the keychain cannot be read now, which is not "no token".
+    fn token(&self, core: &Core) -> Result<Option<String>, SecretError> {
+        let r = core.secrets.get(names::TELEGRAM_TOKEN);
+        if r.is_ok() && self.locked.load(SeqCst) {
+            self.unlocked.notify_one();
+        }
+        r
+    }
+
+    fn has_token(&self, core: &Core) -> bool {
+        !matches!(self.token(core), Ok(None))
     }
 
     pub fn state(&self, core: &Core) -> Value {
         let st = self.st(core);
-        let has = Self::has_token(core);
+        let has = self.has_token(core);
         let pairing = {
             let mut p = self.pairing.lock().unwrap();
             if p.as_ref().is_some_and(|p| p.expires_ms < now_ms()) {
@@ -235,7 +267,7 @@ impl Telegram {
 
     /// The Test button: asks Telegram who the bot is.
     pub(crate) async fn check(&self, core: &Core) -> Result<String, String> {
-        let Some(token) = core.secrets.get(names::TELEGRAM_TOKEN).ok().flatten() else {
+        let Some(token) = self.token(core).map_err(|_| locked_message())? else {
             return Err(i18n::t("No bot token saved yet", "ยังไม่ได้บันทึก bot token").into());
         };
         let me = Client::new(&self.opts.base, &token).get_me().await.map_err(|e| fatal_message(&e))?;
@@ -245,24 +277,42 @@ impl Telegram {
     /// Starts polling when a token is saved and the kill switch is on. Safe to call repeatedly.
     pub async fn start(&self, core: &Arc<Core>) {
         self.stop(core).await;
-        let st = self.st(core);
-        let token = core.secrets.get(names::TELEGRAM_TOKEN).ok().flatten();
-        let Some(token) = token.filter(|_| st.enabled) else {
+        let turn = self.turn.fetch_add(1, SeqCst) + 1;
+        // Waits for as long as macOS shows its password prompt.
+        let token = read_token(core).await;
+        // Held to the end: a stop that comes now waits, then ends what was started here.
+        let mut running = self.running.lock().await;
+        if self.turn.load(SeqCst) != turn {
+            return; // stopped or started again while the prompt was open
+        }
+        let cancel = CancellationToken::new();
+        let token = match token {
+            Err(_) if self.st(core).enabled => {
+                self.locked.store(true, SeqCst);
+                Self::set_status(core, self, "error", Some(locked_message()));
+                let retry = tokio::spawn(wait_for_keychain(core.clone(), cancel.clone(), self.opts.retry));
+                *running = Some(Running { cancel, tasks: vec![retry] });
+                return;
+            }
+            t => t.ok().flatten(),
+        };
+        let Some(token) = token.filter(|_| self.st(core).enabled) else {
             Self::set_status(core, self, "off", None);
             return;
         };
         let client = Client::new(&self.opts.base, &token);
         *self.client.lock().unwrap() = Some(client.clone());
         *self.bot.lock().unwrap() = bot::BotState::default();
-        let cancel = CancellationToken::new();
         Self::set_status(core, self, "starting", None);
         let poll = tokio::spawn(run(core.clone(), client, cancel.clone(), self.opts.poll_timeout));
         let sum = tokio::spawn(summary::run(core.clone(), cancel.clone()));
         let follow = tokio::spawn(bot::follow_events(core.clone(), cancel.clone()));
-        *self.running.lock().await = Some(Running { cancel, tasks: vec![poll, follow, sum] });
+        *running = Some(Running { cancel, tasks: vec![poll, follow, sum] });
     }
 
     pub async fn stop(&self, core: &Core) {
+        self.turn.fetch_add(1, SeqCst);
+        self.locked.store(false, SeqCst);
         let r = self.running.lock().await.take();
         if let Some(r) = r {
             r.cancel.cancel();
@@ -320,8 +370,12 @@ impl Telegram {
             s.paired_user_id = None;
             s.paired_chat_id = None;
             s.paired_name = None;
+            s.chosen = None;
+            s.mode = None;
         });
-        if Self::has_token(core) {
+        // What it followed belonged to the old phone: nothing of it goes there, or to the next one.
+        *self.bot.lock().unwrap() = bot::BotState::default();
+        if self.has_token(core) {
             let _ = crate::connections::upsert(
                 core,
                 "telegram",
@@ -392,7 +446,9 @@ impl Telegram {
         }
         let chat = m.pointer("/chat/id").and_then(Value::as_i64).unwrap_or(from_id);
         let sent = m["date"].as_i64().filter(|d| *d > 0);
-        let msg = bot::Incoming { chat_id: chat, text: text.clone(), sent };
+        // A caption without its picture is half a message: `bot::handle` says files do not go through.
+        let typed = m.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let msg = bot::Incoming { chat_id: chat, text: typed, sent };
         let outcome = match bot::handle(core, &msg).await {
             Ok(o) => o,
             Err(e) => {
@@ -457,7 +513,7 @@ impl Telegram {
                 let bot_name = self.st(core).bot.unwrap_or_else(|| "bot".into());
                 crate::connections::mark_verified(core, "telegram", &format!("{bot_name} · {name} ({})", mask_id(&from_id.to_string())));
                 Self::add_log(core, from_id, i18n::t("(pairing code)", "(รหัสจับคู่)"), &Outcome::ok(crate::tr!("paired with {name}", "จับคู่กับ {name}")));
-                let _ = bot::reply(core, chat, &crate::tr!("✅ Paired with DevHub. Hi {name}\nType /help to see the commands", "✅ จับคู่กับ DevHub แล้ว สวัสดี {name}\nพิมพ์ /help เพื่อดูคำสั่ง"), None).await;
+                let _ = bot::reply(core, chat, &crate::tr!("✅ Paired with DevHub. Hi {name}\nType /sessions to choose a Claude session, or /help for all commands", "✅ จับคู่กับ DevHub แล้ว สวัสดี {name}\nพิมพ์ /sessions เพื่อเลือก Claude session หรือ /help เพื่อดูคำสั่งทั้งหมด"), None).await;
             }
         }
     }
@@ -465,13 +521,32 @@ impl Telegram {
     // --- chat adapter: everything sent is redacted -------------------------------------------
 
     pub(crate) async fn send(&self, chat: i64, text: &str, kb: Option<&Keyboard>) -> Result<i64, String> {
-        let c = self.client().ok_or(i18n::t("the bot is off", "bot ปิดอยู่"))?;
-        c.send_message(chat, &redact_secrets(text), kb).await.map_err(|e| e.message)
+        self.send_rich(chat, Rich::plain(text), kb).await
     }
 
     pub(crate) async fn edit(&self, chat: i64, mid: i64, text: &str, kb: Option<&Keyboard>) -> Result<(), String> {
+        self.edit_rich(chat, mid, Rich::plain(text), kb).await
+    }
+
+    pub(crate) async fn send_rich(&self, chat: i64, text: Rich, kb: Option<&Keyboard>) -> Result<i64, String> {
         let c = self.client().ok_or(i18n::t("the bot is off", "bot ปิดอยู่"))?;
-        match c.edit_message(chat, mid, &redact_secrets(text), kb).await {
+        let (text, kb) = (text.safe(), safe(kb));
+        match c.send_message(chat, &text, kb.as_ref()).await {
+            // Looks are not worth losing an answer for.
+            Err(e) if e.code == Some(400) && !text.entities.is_empty() => c.send_message(chat, &Rich::plain(text.text), kb.as_ref()).await,
+            r => r,
+        }
+        .map_err(|e| e.message)
+    }
+
+    pub(crate) async fn edit_rich(&self, chat: i64, mid: i64, text: Rich, kb: Option<&Keyboard>) -> Result<(), String> {
+        let c = self.client().ok_or(i18n::t("the bot is off", "bot ปิดอยู่"))?;
+        let (text, kb) = (text.safe(), safe(kb));
+        let r = match c.edit_message(chat, mid, &text, kb.as_ref()).await {
+            Err(e) if e.code == Some(400) && !text.entities.is_empty() && !e.message.contains("not modified") => c.edit_message(chat, mid, &Rich::plain(text.text), kb.as_ref()).await,
+            r => r,
+        };
+        match r {
             // Same text again is not an error worth reporting.
             Err(e) if e.message.to_lowercase().contains("not modified") => Ok(()),
             r => r.map_err(|e| e.message),
@@ -483,6 +558,62 @@ impl Telegram {
         c.send_document(chat, name, bytes, caption).await.map_err(|e| e.message)
     }
 
+}
+
+/// Button texts hold session titles and Claude's words: redacted like every message.
+fn safe(kb: Option<&Keyboard>) -> Option<Keyboard> {
+    kb.map(|rows| rows.iter().map(|r| r.iter().map(|(t, d)| (redact_secrets(t), d.clone())).collect()).collect())
+}
+
+fn locked_message() -> String {
+    i18n::t(
+        "DevHub cannot read the bot token from the keychain · if the system asks for your password, enter it and choose Always Allow; the bot then starts by itself",
+        "DevHub อ่าน bot token จาก Keychain ไม่ได้ · ถ้าระบบถามรหัส ให้ใส่รหัสแล้วเลือก Always Allow แล้ว bot จะเริ่มเอง",
+    )
+    .into()
+}
+
+/// Reads the token off the async threads: macOS can hold the call until its prompt is answered.
+async fn read_token(core: &Arc<Core>) -> Result<Option<String>, SecretError> {
+    let secrets = core.secrets.clone();
+    tokio::task::spawn_blocking(move || secrets.get(names::TELEGRAM_TOKEN))
+        .await
+        .unwrap_or_else(|e| Err(SecretError::Keychain(e.to_string())))
+}
+
+/// Starts the bot once the keychain can be read. Only three tries on its own, further and further
+/// apart, because each one can put a password prompt on the screen; after those it waits until
+/// the token was read for something else (the Telegram page, the Test button).
+///
+/// Boxed: it starts the bot, and starting the bot starts it.
+fn wait_for_keychain(core: Arc<Core>, cancel: CancellationToken, first: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        let t = &core.telegram;
+        let mut waits = [first, first * 4, first * 16].into_iter();
+        loop {
+            let pause = async {
+                match waits.next() {
+                    Some(d) => tokio::time::sleep(d).await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = t.unlocked.notified() => {}
+                _ = pause => {}
+            }
+            if read_token(&core).await.is_ok() {
+                break;
+            }
+        }
+        if !cancel.is_cancelled() {
+            // The other cards showed "not connected" while the keychain was closed.
+            core.events.emit(json!({ "type": "connections.changed" }));
+            // In a task of its own: start() ends this one first.
+            let core = core.clone();
+            tokio::spawn(async move { core.telegram.start(&core).await });
+        }
+    })
 }
 
 fn fatal_message(e: &TgError) -> String {
@@ -500,28 +631,44 @@ fn fatal_message(e: &TgError) -> String {
 /// The long-polling loop.
 async fn run(core: Arc<Core>, client: Client, cancel: CancellationToken, poll_timeout: u64) {
     let t = &core.telegram;
-    let hello = async {
-        client.delete_webhook().await?;
-        client.get_me().await
-    };
-    let me = tokio::select! {
-        _ = cancel.cancelled() => return,
-        r = hello => r,
-    };
-    match me {
-        Ok(me) => {
-            let name = match me["username"].as_str() {
-                Some(u) => format!("@{u}"),
-                None => me["first_name"].as_str().unwrap_or("bot").to_string(),
-            };
-            if t.st(&core).bot.as_deref() != Some(&name) {
-                t.update(&core, |s| s.bot = Some(name));
+    let mut backoff = Duration::from_secs(1);
+    let me = loop {
+        let hello = async {
+            client.delete_webhook().await?;
+            client.get_me().await
+        };
+        let r = tokio::select! {
+            _ = cancel.cancelled() => return,
+            r = hello => r,
+        };
+        match r {
+            Ok(me) => break me,
+            Err(e) => {
+                Telegram::set_status(&core, t, "error", Some(fatal_message(&e)));
+                if matches!(e.code, Some(401) | Some(404)) {
+                    return;
+                }
+                // No network yet (the app opened at login, or before the Wi-Fi was back).
+                let wait = e.retry_after.map(Duration::from_secs).unwrap_or(backoff);
+                backoff = (backoff * 2).min(Duration::from_secs(60));
+                tokio::select! {
+                    _ = cancel.cancelled() => return,
+                    _ = tokio::time::sleep(wait) => {}
+                }
             }
         }
-        Err(e) => return Telegram::set_status(&core, t, "error", Some(fatal_message(&e))),
+    };
+    let name = match me["username"].as_str() {
+        Some(u) => format!("@{u}"),
+        None => me["first_name"].as_str().unwrap_or("bot").to_string(),
+    };
+    if t.st(&core).bot.as_deref() != Some(&name) {
+        t.update(&core, |s| s.bot = Some(name));
     }
+    // The phone's menu button: the commands to tap. Not worth failing for.
+    let _ = client.set_commands(&text::menu()).await;
     Telegram::set_status(&core, t, "polling", None);
-    let mut backoff = Duration::from_secs(1);
+    backoff = Duration::from_secs(1);
     loop {
         let offset = t.st(&core).offset;
         let r = tokio::select! {

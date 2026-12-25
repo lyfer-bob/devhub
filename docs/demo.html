@@ -462,7 +462,7 @@ table.t tr:hover td{background:var(--panel2)}
 <body>
 <div class="app">
   <aside class="sidebar">
-    <div class="brand"><div class="logo">D</div><div><b>DevHub</b><small class="num" title="DevHub version 1.2.0">v1.2.0 · local</small></div></div>
+    <div class="brand"><div class="logo">D</div><div><b>DevHub</b><small class="num" title="DevHub version 1.3.0">v1.3.0 · local</small></div></div>
     <div class="search-btn" id="openPal"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span data-i="search">Search or run…</span><span class="kbd">⌘K</span></div>
     <nav class="nav" id="nav"></nav>
     <div class="sidebar-foot">
@@ -796,7 +796,15 @@ R.git = () => `
 <div class="split git">
   <div class="card" style="padding:8px;overflow:auto;display:flex;flex-direction:column">
     <select class="input" style="margin-bottom:10px" aria-label="Choose repo" onchange="document.getElementById('addRepo').hidden=this.value!=='add'"><option>customer-portal</option><option>payment-gw</option><option>internal-tools</option><option value="add">+ Add repo…</option></select>
-    ${folderForm('addRepo','Add repo')}
+    <div id="addRepo" hidden style="margin-bottom:10px">
+      <div class="seg" id="addFrom" style="margin-bottom:8px"><button class="on">On this computer</button><button>Clone from URL</button></div>
+      ${folderForm('repoFolder','Add repo').replace(' hidden','')}
+      <div id="repoUrl" hidden><input class="input mono" id="cloneUrl" style="width:100%;margin-bottom:6px" aria-label="Repo URL" placeholder="https://github.com/owner/repo">
+        <div class="row" style="gap:6px;margin-bottom:6px"><input class="input mono" style="min-width:0;flex:1" aria-label="Put it in" value="/Users/alex/work"><button class="btn sm" onclick="toast('Opens the system folder window')">Choose folder…</button></div>
+        <div class="hint" style="margin-bottom:6px">A new folder named after the repo is made there. Private repos use the git or GitHub CLI sign-in of this computer</div>
+        <button class="btn primary sm" id="cloneGo">Clone</button></div>
+      <div id="cloneRun" hidden><div class="row between"><span>Cloning <b class="mono" id="cloneName"></b><span class="muted" id="cloneStep"></span></span><button class="btn sm" id="cloneStop">Stop</button></div><progress id="cloneBar" max="100" value="0" style="width:100%;margin-top:8px;accent-color:var(--accent)"></progress></div>
+    </div>
     <div class="nav-label" style="padding-left:6px">Local (4)</div>
     <div class="branch" style="background:var(--accent-soft)"><span class="sdot" style="background:var(--accent)"></span><b class="mono">feature/DEV-142</b><span class="ab">✓ ↑3</span></div>
     <div class="branch"><span class="sdot" style="background:var(--green)"></span><span class="mono">main</span><span class="ab">2 h ago</span></div>
@@ -850,6 +858,21 @@ function commitDetail(i){
 }
 INIT.git = () => {
   commitDetail(0);
+  const $=id=>document.getElementById(id), [folder,url]=$('addFrom').children;
+  const from=u=>{ url.classList.toggle('on',u); folder.classList.toggle('on',!u); $('repoFolder').hidden=u; $('repoUrl').hidden=!u; };
+  folder.onclick=()=>from(false); url.onclick=()=>from(true);
+  let timer;
+  const stop=()=>{ clearInterval(timer); if($('cloneRun')) $('cloneRun').hidden=true; };
+  $('cloneStop').onclick=()=>{ stop(); toast('Clone stopped'); };
+  $('cloneGo').onclick=()=>{
+    const name=($('cloneUrl').value.trim()||'https://github.com/acme/portal').replace(/\/+$/,'').split('/').pop().replace(/\.git$/,'');
+    let p=0; $('cloneName').textContent=name; $('cloneRun').hidden=false;
+    timer=setInterval(()=>{
+      if(!$('cloneRun')) return clearInterval(timer);
+      p+=10; $('cloneBar').value=p; $('cloneStep').textContent=` · Receiving objects ${p}%`;
+      if(p>=100){ stop(); toast(`Cloned ${name}`); }
+    },200);
+  };
   document.getElementById('commitQ').oninput=e=>document.querySelectorAll('.commit').forEach(el=>el.style.opacity=COMMITS[+el.dataset.i].m.toLowerCase().includes(e.target.value.toLowerCase())?1:.3);
   document.querySelectorAll('.commit').forEach(el=>el.onclick=()=>{
     document.querySelectorAll('.commit').forEach(x=>x.classList.remove('on')); el.classList.add('on'); commitDetail(+el.dataset.i);
@@ -874,7 +897,7 @@ R.claude = () => `
     <div class="sess">Explain the auth module flow<br><span class="muted" style="font-size:var(--fs-xs)">3 days ago</span></div>
     <div class="proj">${icon('tasks',14)}api-server</div>
     <div class="proj">${icon('tasks',14)}payment-gw</div>
-    <div class="proj">${icon('tasks',14)}internal-tools</div>
+    <div class="proj" id="newProj" title="A folder that brings its own Claude Code settings">${icon('tasks',14)}internal-tools</div>
   </div>
   <div class="card chat">
     <div class="card-h">DEV-142 · Add rate limit to /auth/login<button class="btn ghost sm" onclick="toast('Add a tag to this session')">+ Tag</button>
@@ -917,7 +940,11 @@ R.claude = () => `
       </div>
     </div>
     <div class="running" id="running"></div>
-    <div class="composer"><div class="composer-box" id="cbox"><div class="atts" id="cfiles"></div>
+    <div class="composer" id="trust" hidden><div class="approve" style="margin-top:0"><div class="approve-h">⚠ Do you trust this folder?</div>
+      <div style="padding:10px 12px">It brings its own settings that can run programs on this computer as soon as Claude starts: <span class="mono">.claude/settings.json, .mcp.json</span>
+        <p class="muted" style="margin:6px 0 0">Say yes only if you know who made it. DevHub asks once per folder.</p></div>
+      <div class="approve-f"><button class="btn green sm" id="trustYes">Trust this folder</button></div></div></div>
+    <div class="composer" id="cArea"><div class="composer-box" id="cbox"><div class="atts" id="cfiles"></div>
       <div class="composer-text"><textarea id="cText" aria-label="Message to Claude" placeholder="${SUGGEST}"></textarea><button class="composer-tab" id="cTab" aria-label="Use the suggestion">Tab</button></div>
       <div class="row"><button class="btn ghost sm" id="cClip" aria-label="Attach files" title="Attach files">${icon('clip')}</button><input type="file" id="cPick" multiple hidden>
         <div class="seg" id="cMode"><button class="on">Auto</button><button>Default</button><button>Accept edits</button><button>Plan</button></div>
@@ -946,6 +973,10 @@ R.claude = () => `
 const esc = s => s.replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 INIT.claude = () => {
   const $=id=>document.getElementById(id), msgs=$('msgs');
+  /* A new folder with its own settings: no message box until it is trusted. */
+  const ask=on=>{ $('trust').hidden=!on; $('cArea').hidden=on; };
+  $('newProj').onclick=()=>ask(true);
+  $('trustYes').onclick=()=>{ ask(false); toast('internal-tools is trusted'); };
   const say=html=>{ msgs.insertAdjacentHTML('beforeend',`<div class="msg-a">${claudeWho}${html}</div>`); msgs.scrollTop=msgs.scrollHeight; };
 
   /* The question, then the approval card that Default mode shows before an edit. */
@@ -1303,25 +1334,19 @@ R.tg = () => `
       <div class="hint" id="tgNext">Next: Sprint 24, Friday 11 December at 17:00</div>
       <div class="hint">Holidays and your leave are skipped. If the computer is off at that time, it goes out as soon as DevHub runs again.</div>
     </div></div>
-    <div class="card"><div class="card-h">Commands</div><table class="t"><tbody>
-      ${[['/today',"Today's meetings + tasks in progress"],['/tasks','Tasks in progress'],['/task &lt;ID&gt; &lt;status&gt;','Change a task status in Notion'],['/hours',"This month's man-hours + sprint points"],['/git &lt;repo&gt;','Current branch, latest commit, ahead/behind'],['/claude &lt;project&gt; &lt;prompt&gt;','Run Claude Code with Allow / Deny buttons'],['/sessions','Latest Claude sessions'],['/resume &lt;id&gt; &lt;prompt&gt;','Continue an earlier session'],['/mode &lt;default|acceptEdits|plan&gt;','Change the permission mode (needs confirmation)'],['/stop','Stop the Claude run started from Telegram'],['/help','All commands']].map(([c,d])=>`<tr><td class="mono">${c}</td><td>${d}</td></tr>`).join('')}
+    <div class="card"><div class="card-h">Commands<span class="sub">Choose a session once with /sessions, then just type to Claude</span></div><table class="t"><tbody>
+      ${[['/today',"Today's meetings + tasks in progress"],['/tasks','Tasks in progress'],['/task &lt;ID&gt; &lt;status&gt;','Change a task status in Notion'],['/hours',"This month's man-hours + sprint points"],['/git &lt;repo&gt;','Current branch, latest commit, ahead/behind'],['/sessions','Choose the Claude session to talk to'],['/new','Start a new Claude session'],['/claude &lt;project&gt; &lt;prompt&gt;','New session and first message in one line'],['/mode','How freely Claude works from the phone (auto at first)'],['/stop','Stop Claude'],['/help','All commands']].map(([c,d])=>`<tr><td class="mono">${c}</td><td>${d}</td></tr>`).join('')}
     </tbody></table></div>
     <div class="card"><div class="card-h">Command log<span class="sub">Every command the bot received, including from other users</span></div>
-      <div class="task-row"><span class="muted num">16:31</span><span class="ttl mono">/claude api-server add tests for login</span><span class="tag green">Done</span></div>
-      <div class="task-row"><span class="muted num">16:34</span><span class="ttl">Allow · Edit test/auth.spec.ts</span><span class="tag accent">Approved</span></div>
+      <div class="task-row"><span class="muted num">16:31</span><span class="ttl">add tests for the login endpoint</span><span class="tag green">Done</span></div>
+      <div class="task-row"><span class="muted num">16:34</span><span class="ttl">(button) answered: Unit, Integration</span><span class="tag green">Done</span></div>
     </div>
   </div>
   <div class="phone">
     <div class="tg-h"><div class="av">D</div><div><b>@my_devhub_bot</b><div style="font-size:var(--fs-xs);color:#7f91a4">bot · online</div></div></div>
     <div class="tg-body" id="tgBody">
-      <div class="tg-m tg-me">/claude api-server add tests for the login endpoint</div>
-      <div class="tg-m tg-bot">✳ Started session in api-server
-✓ Read src/auth/login.controller.ts
-✓ Read test/auth.spec.ts
-Writing 4 test cases…</div>
-      <div class="tg-m tg-bot">⚠ Claude wants to edit
-test/auth.spec.ts (+26 lines)
-<div class="tg-kb" id="tgKb"><button data-a="1">✅ Allow</button><button data-a="0">❌ Deny</button><button data-a="2">Allow for the session</button></div></div>
+      <div class="tg-m tg-me">add tests for the login endpoint</div>
+      <div class="tg-m tg-bot" id="tgCard"></div>
     </div>
     <div class="tg-in"><input placeholder="Message" id="tgIn"><button class="btn primary sm" id="tgSend" style="border-radius:16px">➤</button></div>
   </div>
@@ -1329,18 +1354,46 @@ test/auth.spec.ts (+26 lines)
 INIT.tg = () => {
   const body=document.getElementById('tgBody');
   const add=(cls,txt)=>{body.insertAdjacentHTML('beforeend',`<div class="tg-m ${cls}">${txt}</div>`);body.scrollTop=body.scrollHeight;};
-  document.querySelectorAll('#tgKb button').forEach(b=>b.onclick=()=>{
-    const a=b.dataset.a; document.getElementById('tgKb').remove();
-    if(a==='1'){ add('tg-bot','✓ Edited test/auth.spec.ts'); setTimeout(()=>add('tg-bot','✓ npm test -- auth\n12 passed, 0 failed\n\nSummary: added 4 test cases (success, wrong password, blocked, unblocked), all passing'),700); }
-    else if(a==='0') add('tg-bot','✕ Denied. Claude is waiting for a new instruction');
-    else add('tg-bot','✅ Allow for the session\n✓ Edited test/auth.spec.ts');
-  });
+  // The way it works on the phone: pick a session, answer by tapping, no Allow for routine work.
+  let cur=null, n=0;
+  const card=(txt,rows)=>{ if(cur) cur.querySelectorAll('.tg-kb').forEach(k=>k.remove()); else { add('tg-bot',''); cur=body.lastElementChild; }
+    cur.innerHTML=txt+rows.map(r=>`<div class="tg-kb">${r.map(([l],i)=>`<button data-i="${i}">${l}</button>`).join('')}</div>`).join('');
+    cur.querySelectorAll('.tg-kb').forEach((k,y)=>k.querySelectorAll('button').forEach((b,x)=>b.onclick=()=>rows[y][x][1]()));
+    body.scrollTop=body.scrollHeight; };
+  const fresh=(txt,rows)=>{ cur=null; card(txt,rows); };
+  const SESS=[['Login endpoint','api-server · 5 min'],['Rate limit for login API','api-server · 2 h'],['Dark mode for the settings page','web-app · yesterday']];
+  const menu=head=>card(`${head}\n\n${SESS.map(([t,w],i)=>`${i+1}. ${t}\n     ${w}`).join('\n')}`,
+    [...SESS.map(([t],i)=>[[`${i+1} · ${t}`,()=>pick(`${i<2?'api-server':'web-app'} · ${t}`)]]),[['➕ New session',()=>pick('api-server · new session')],['📁 All sessions',()=>toast('Every project and its sessions, six at a time')]]]);
+  const MODES=[['Auto','works by itself, asks only when unsure'],['Ask first','asks here before commands and edits'],['Accept edits','edits files by itself, asks before commands'],['Plan only','reads and plans, changes nothing']];
+  let mode=0;
+  const modes=()=>card(`⚙️ Mode of Claude from the phone\n\n${MODES.map(([m,d],i)=>`${i===mode?'✅ ':''}${m}\n     ${d}`).join('\n')}`,MODES.map(([m],i)=>[[`${i===mode?'✅ ':''}${m}`,()=>{mode=i;modes();}]]));
+  const pick=name=>{ card(`💬 ${name}\n\nJust type: your messages now go to this session.`,[[['🔁 Another session',()=>menu('💬 Choose a Claude session')],[`⚙️ ${MODES[mode][0]}`,()=>{cur=null;modes();}]]]); if(!n++) setTimeout(ask,600); };
+  const Q=[{h:'Kind of tests',q:'Which tests should I add?',many:true,o:[['Unit','fast, no database',true],['Integration','with a test database']]},{h:'Blocked accounts',q:'Also test blocked accounts?',o:[['Yes','one more case',true],['No','only right and wrong password']]}];
+  const got=[[],[]]; let at=0;
+  const ask=()=>{ cur=null; at=0; quest(); };
+  const said=i=>got[i].map(k=>Q[i].o[k][0]).join(', ');
+  const done=t=>{ card(t,[]); setTimeout(()=>{ add('tg-bot','✅ Done · api-server · Login endpoint\n\nAdded <b>4 test cases</b> to <code>auth.test.ts</code>:\n• <b>Login:</b> right and wrong password\n• <b>Blocked account:</b> blocked, unblocked'); setTimeout(approve,900); },700); };
+  const change=()=>card(`❓ Claude asks · api-server\n\n${Q.map((q,i)=>`${i+1}. ${q.h}\n     ✅ ${said(i)}`).join('\n')}\n\nWhich answer do you want to change?`,
+    [...Q.map((q,i)=>[[`${i+1} · ${q.h}`,()=>{at=i;quest();}]]),[['‹ Back',()=>{at=Q.length;quest();}]]]);
+  const quest=()=>{
+    if(at===Q.length) return card(`❓ Claude asks · api-server\n\n${Q.map((q,i)=>`${i+1}. ${q.h}\n     ✅ ${said(i)}`).join('\n')}\n\nSend these answers?`,
+      [[['📤 Send answer',()=>done(`✅ Answered · api-server\n\n${Q.map((q,i)=>`${q.h}: ${said(i)}`).join('\n')}`)]],[['✏️ Change an answer',change]],[['Skip',()=>done('⏭ Skipped')]]]);
+    const q=Q[at], g=got[at];
+    card(`❓ Claude asks · api-server\nQuestion ${at+1} of ${Q.length}\n\n${q.q}\n\n${q.o.map(([l,d,r],i)=>`${g.includes(i)?'✅ ':''}${'AB'[i]}. ${l}${r?' ⭐ Recommended':''}\n     ${d}`).join('\n')}${q.many?'\n\nYou can pick several.':''}`,
+      [...q.o.map(([l,,r],i)=>[[`${g.includes(i)?'✅ ':r?'⭐ ':''}${'AB'[i]} · ${l}`,()=>{ if(q.many) got[at]=g.includes(i)?g.filter(x=>x!==i):[...g,i].sort(); else { got[at]=[i]; at++; } quest(); }]]),
+       [['✏️ Type my own answer',()=>toast('The next message you type is the answer')]],
+       [...(at?[['‹ Back',()=>{at--;quest();}]]:[]),['Skip',()=>done('⏭ Skipped')],...(g.length?[['Next ›',()=>{at++;quest();}]]:[])]]);
+  };
+  const approve=()=>fresh('🔐 Claude asks for approval · api-server\nClaude wants to use Bash\nnpm run db:seed',[[['✅ Allow',()=>card('✅ Allow · npm run db:seed',[])],['❌ Deny',()=>card('❌ Deny · npm run db:seed',[])]],[['✅ Allow all in this session',()=>card('✅ Allow all in this session · npm run db:seed',[])]]]);
+  cur=document.getElementById('tgCard'); menu('Where should this message go?');
   const send=()=>{const i=document.getElementById('tgIn'); const v=i.value.trim(); if(!v) return; add('tg-me',v); i.value='';
     setTimeout(()=>{
       if(v.startsWith('/hours')) add('tg-bot','Dec 2026 to date: 32 h\nNov 2026: 156 h (OT 4)\n\nSprint 24: 8 / 16 pt');
       else if(v.startsWith('/today')) add('tg-bot','📅 14:00 Sprint review\n📅 16:00 1:1\n\n🔨 DEV-142 Rate limit for login API\n🔨 DEV-150 Refresh token rotation');
       else if(v.startsWith('/tasks')) add('tg-bot',TASKS.filter(t=>t.who==='Alex').filter(t=>t.st==='prog'||t.st==='review').map(t=>`${t.id} · ${ST[t.st].n}\n${t.title}`).join('\n\n'));
-      else add('tg-bot','In this demo try /today, /tasks or /hours');
+      else if(v.startsWith('/sessions')){ cur=null; menu('💬 Choose a Claude session'); }
+      else if(v.startsWith('/mode')){ const i=['auto','default','acceptedits','plan'].indexOf(v.slice(5).trim().toLowerCase()); if(i>=0) mode=i; cur=null; modes(); }
+      else add('tg-bot','In this demo try /sessions, /mode, /today, /tasks or /hours');
     },500);};
   document.getElementById('tgSend').onclick=send;
   document.getElementById('tgIn').onkeydown=e=>{if(e.key==='Enter')send();};

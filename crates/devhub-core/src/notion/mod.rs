@@ -661,6 +661,7 @@ impl Notion {
         let (task, _) = Self::cached_task(core, page_id)?;
         self.unlocked(core, page_id).await?;
         let project = crate::claude::Claude::project(core, project_id).map_err(|e| TasksError(e.0, e.1))?;
+        crate::claude::trust::check(core, &project.path).map_err(|e| TasksError(e.0, e.1))?;
         // Before the branch or the Notion status change: a Claude Code too old to start would
         // otherwise leave the task "In progress" with no session.
         crate::claude::Claude::check_cli().await.map_err(|e| TasksError(e.0, e.1))?;

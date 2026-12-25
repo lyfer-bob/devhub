@@ -48,8 +48,8 @@ export default function GitPage() {
       <EmptyState icon={<Icon name="git" />} title={t('No repos yet', 'ยังไม่มี repo')}>
         <p>
           {t(
-            'Choose a git folder on this computer to see the history of every branch',
-            'เลือกโฟลเดอร์ git บนเครื่องนี้ เพื่อดู history ทุก branch',
+            'Choose a git folder on this computer, or clone one from a URL, to see the history of every branch',
+            'เลือกโฟลเดอร์ git ในเครื่องนี้ หรือ clone จาก URL เพื่อดู history ทุก branch',
           )}
         </p>
         <div style={{ width: 'min(520px, 100%)' }}>

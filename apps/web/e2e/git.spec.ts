@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
@@ -312,4 +314,58 @@ test('a repo is added by choosing its folder in the system window', async ({ pag
   if (await picker.isVisible()) await picker.selectOption('add');
   await choose.click();
   await expect(page.getByText('Added picked')).toBeVisible();
+});
+
+test('clones a repo from a URL, shows why one fails, and stops', async ({ page }) => {
+  const web = mkdtempSync(join(tmpdir(), 'devhub-e2e-web-'));
+  const into = mkdtempSync(join(tmpdir(), 'devhub-e2e-into-'));
+  git(['clone', '-q', '--bare', '.', join(web, 'portal.git')]);
+  git(['--git-dir', join(web, 'portal.git'), 'update-server-info']);
+  const server = createServer((req, res) => {
+    const path = new URL(req.url!, 'http://x').pathname;
+    if (path.startsWith('/slow')) return; // never answers
+    const file = join(web, path);
+    if (existsSync(file)) res.end(readFileSync(file));
+    else res.writeHead(404).end();
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  try {
+    await openRepo(page);
+    const openForm = async () => {
+      await page.getByLabel('Choose repo').selectOption('add');
+      await page.getByRole('radio', { name: 'Clone from URL' }).click();
+    };
+    const url = page.getByLabel('Repo URL');
+    const clone = page.getByRole('button', { name: 'Clone', exact: true });
+    await openForm();
+    await expect(page.getByLabel('Put it in')).not.toHaveValue(''); // next to the open repo
+    await page.getByLabel('Put it in').fill(into);
+
+    await url.fill('https://token@github.com/acme/portal');
+    await clone.click();
+    await expect(page.getByRole('alert')).toContainText('gh auth login');
+
+    await url.fill(`${base}/slow/big.git`);
+    await clone.click();
+    await expect(page.getByTestId('cloning')).toContainText('big');
+    // Closing the window does not end it; opening it again shows it.
+    await page.keyboard.press('Escape');
+    await page.getByLabel('Choose repo').selectOption('add');
+    await expect(page.getByTestId('cloning')).toContainText('big');
+    await page.getByRole('button', { name: 'Stop', exact: true }).click();
+    await expect(page.getByTestId('cloning')).toHaveCount(0);
+    expect(existsSync(join(into, 'big'))).toBe(false);
+
+    await page.getByRole('radio', { name: 'Clone from URL' }).click();
+    await page.getByLabel('Put it in').fill(into);
+    await url.fill(`${base}/portal.git`);
+    await clone.click();
+    await expect(page.getByText('Cloned portal')).toBeVisible();
+    await expect(page.getByLabel('Choose repo').locator('option:checked')).toHaveText('portal');
+    expect(existsSync(join(into, 'portal', '.git'))).toBe(true);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 });

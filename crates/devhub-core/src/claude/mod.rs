@@ -12,8 +12,10 @@ pub mod undo;
 pub mod update;
 pub mod chat;
 pub mod guard;
+pub mod mcp;
 pub mod question;
 pub mod sidecar;
+pub mod trust;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -133,8 +135,12 @@ pub struct Project {
 }
 
 impl Project {
-    pub fn json(&self) -> Value {
-        json!({ "id": self.id, "path": self.path, "name": self.name, "addedAt": self.added_at })
+    /// `untrusted`: the files in it that need the user's word before Claude Code starts there.
+    pub fn json(&self, core: &Core) -> Value {
+        json!({
+            "id": self.id, "path": self.path, "name": self.name, "addedAt": self.added_at,
+            "untrusted": trust::pending(core, &self.path),
+        })
     }
 }
 
@@ -174,6 +180,8 @@ struct Run {
     redo: IndexMap<String, String>,
     /// Why the guard asked for approval, by tool-use id (shown on the approval card).
     ask_reasons: HashMap<String, String>,
+    /// Calls to MCP servers: too many in a short time ask the user.
+    mcp: mcp::Watch,
     /// Tool calls and background tasks running now.
     activity: Activity,
     /// What Claude Code thinks the user types next (shown as the placeholder; Tab takes it).
@@ -468,7 +476,7 @@ impl Claude {
             .collect())
     }
 
-    async fn history(&self, core: &Arc<Core>, project_id: i64, sid: &str) -> R<Value> {
+    pub(crate) async fn history(&self, core: &Arc<Core>, project_id: i64, sid: &str) -> R<Value> {
         let p = Self::project(core, project_id)?;
         check_session_id(sid)?;
         let msgs = self.call(core, "getSessionMessages", json!({ "sessionId": sid, "dir": p.path })).await?;
@@ -580,7 +588,7 @@ impl Claude {
         self.runs.lock().unwrap().values().map(Run::info).collect()
     }
 
-    fn run_items(&self, id: &str) -> R<Vec<Value>> {
+    pub(crate) fn run_items(&self, id: &str) -> R<Vec<Value>> {
         let runs = self.runs.lock().unwrap();
         let r = runs.get(id).ok_or_else(|| ClaudeError::not_found(i18n::t("No running session with this id", "ไม่พบ session ที่กำลังทำงาน")))?;
         Ok(r.chat.items.clone())
@@ -620,6 +628,7 @@ impl Claude {
     /// Models this login can use in a project, and what Claude Code would use by itself.
     async fn models(&self, core: &Arc<Core>, project_id: i64) -> R<Value> {
         let p = Self::project(core, project_id)?;
+        trust::check(core, &p.path)?;
         Self::check_cli().await?;
         let options = Self::base_options(core, &p.path)?;
         let r = self.call(core, "models", json!({ "options": options })).await?;
@@ -673,6 +682,7 @@ impl Claude {
         if !MODES.contains(&b.mode.as_str()) {
             return Err(ClaudeError::bad(i18n::t("Invalid mode", "mode ไม่ถูกต้อง")));
         }
+        trust::check(core, &p.path)?;
         let (prompt, images) = attach::compose(&core.data_dir, &b.prompt, &b.files)?;
         self.updater.wait().await?;
         Self::check_cli().await?;
@@ -709,6 +719,7 @@ impl Claude {
             undo: IndexMap::new(),
             redo: IndexMap::new(),
             ask_reasons: HashMap::new(),
+            mcp: mcp::Watch::default(),
             activity: Activity::default(),
             suggestion: None,
         };
@@ -822,6 +833,7 @@ impl Claude {
                 return Err(ClaudeError::bad(i18n::t("This question needs an answer", "คำถามนี้ต้องเลือกคำตอบ")));
             }
             let p = r.pending.shift_remove(approval_id).expect("just found");
+            r.mcp.answered(&p.tool, &p.tool_id, decision);
             if decision != "deny" {
                 r.activity.go(&p.tool_id, now_ms());
             }
@@ -1055,10 +1067,13 @@ impl Claude {
                 out.notion.insert(ask, t);
             }
             let mut runs = self.runs.lock().unwrap();
-            let run = runs.get_mut(run_id).filter(|r| r.live());
+            let mut run = runs.get_mut(run_id).filter(|r| r.live());
             // Auto mode: a command DevHub cannot read is left to Claude Code's own classifier, which
             // still asks the user when it is unsure. Every other mode asks here.
             let why = c.ask.filter(|_| run.as_ref().is_none_or(|r| r.mode != "auto"));
+            // A burst of MCP calls is asked about in Auto mode too.
+            let burst = run.as_mut().and_then(|r| r.mcp.ask(tool, tool_id, now_ms()));
+            let why = burst.or(why);
             let reply = json!({ "deny": null, "ask": why });
             if let (Some(r), Some(why)) = (run, &why) {
                 if !tool_id.is_empty() {
@@ -1072,12 +1087,12 @@ impl Claude {
             return;
         }
         let cwd = self.runs.lock().unwrap().get(run_id).map(|r| r.cwd.clone());
-        let why = guard::deny_reason(tool, input, cwd.as_deref());
+        let checked = guard::check(tool, input, cwd.as_deref());
         if method != "canUseTool" {
             out.replies.push((ask, Value::Null));
             return;
         }
-        if let Some(w) = why {
+        if let Some(w) = checked.deny {
             out.replies.push((ask, json!({ "behavior": "deny", "message": w })));
             return;
         }
@@ -1116,6 +1131,13 @@ impl Claude {
         // Judged on the whole command: the one shown above may be cut.
         if crate::telegram::bot::is_dangerous(input) {
             approval["dangerous"] = json!(true);
+        }
+        // DevHub cannot tell what will run: "Allow all" on the phone does not stand for it.
+        if checked.ask.is_some() {
+            approval["unread"] = json!(true);
+        }
+        if r.mcp.is_burst(tool_id) {
+            approval["burst"] = json!(true);
         }
         let guard_reason = r.ask_reasons.remove(tool_id);
         if let Some(reason) = guard_reason.or_else(|| p.get("decisionReason").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string)) {
@@ -1342,10 +1364,10 @@ pub async fn route(core: &Arc<Core>, method: &str, path: &str, body: &Body) -> O
         let j = |v: Value| Ok(Response::json(200, v));
         match (method, path) {
             ("GET", "/claude/auth") => return j(c.auth(core).await),
-            ("GET", "/claude/projects") => return j(json!(Claude::projects(core)?.iter().map(Project::json).collect::<Vec<_>>())),
+            ("GET", "/claude/projects") => return j(json!(Claude::projects(core)?.iter().map(|p| p.json(core)).collect::<Vec<_>>())),
             ("POST", "/claude/projects") => {
                 let p = str_field(&b, "path").filter(|p| !p.is_empty() && js_len(p) <= 4096).ok_or_else(|| ClaudeError::bad(i18n::t("Enter the folder path", "ใส่ path ของโฟลเดอร์")))?;
-                return Ok(Response::json(201, Claude::add_project(core, &p)?.json()));
+                return Ok(Response::json(201, Claude::add_project(core, &p)?.json(core)));
             }
             ("POST", "/claude/attachments") => {
                 let (Some(name), Some(data)) = (str_field(&b, "name"), str_field(&b, "data")) else {
@@ -1398,6 +1420,13 @@ pub async fn route(core: &Arc<Core>, method: &str, path: &str, body: &Body) -> O
                 let roots = [cwd.clone(), attach::root(&core.data_dir)];
                 let (action, line) = open::decide(&cwd, &roots, &raw, truthy(b.get("reveal")))?;
                 return j(open::run(action, line, c.fake_local()).await?);
+            }
+        }
+        if let Some(p) = matches("/claude/projects/:pid/trust", path) {
+            if method == "POST" {
+                let p = Claude::project(core, pid(&p)?)?;
+                trust::allow(core, &p.path)?;
+                return j(p.json(core));
             }
         }
         if let Some(p) = matches("/claude/projects/:pid/models", path) {
