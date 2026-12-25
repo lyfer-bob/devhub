@@ -379,7 +379,7 @@ pub fn compute_day(
         };
         return TsDay {
             ot_hours: ot_h,
-            ..base("empty", label, merged)
+            ..base(if half_leave { "half" } else { "empty" }, label, merged)
         };
     }
     let (kind, label) = if half_leave {
@@ -398,6 +398,77 @@ pub fn compute_day(
         ot_hours: ot_h,
         ..base(kind, label, merged)
     }
+}
+
+/// Hours of one day that the points decide on, and the day's activity hours per task.
+pub struct Slot {
+    pub hours: f64,
+    pub activity: HashMap<String, f64>,
+}
+
+/// Lays the hours each task has earned over the days, with as few tasks a day as possible: a task
+/// with a full day's worth gets that whole day (the one it was worked on most), the rest follow
+/// each other in the order they were worked on. Every slot is filled exactly; when the needs add
+/// up to something else (hours typed by hand), they are scaled. Nothing needed: empty.
+pub fn fill_days(needs: &[(String, f64)], slots: &[Slot]) -> Vec<Vec<(String, f64)>> {
+    const EPS: f64 = 1e-6;
+    let (want, room) = (needs.iter().map(|n| n.1).sum::<f64>(), slots.iter().map(|s| s.hours).sum::<f64>());
+    if want <= EPS || room <= EPS {
+        return vec![];
+    }
+    let scale = if (want - room).abs() > EPS { room / want } else { 1.0 };
+    let mut left: Vec<f64> = needs.iter().map(|n| n.1 * scale).collect();
+    let on = |t: usize, s: usize| slots[s].activity.get(&needs[t].0).copied().unwrap_or(0.0);
+    let mut out: Vec<Vec<(String, f64)>> = vec![vec![]; slots.len()];
+    // Whole days first.
+    loop {
+        let mut best: Option<(f64, f64, usize, usize)> = None;
+        for (t, l) in left.iter().enumerate() {
+            for (s, slot) in slots.iter().enumerate().filter(|(s, _)| out[*s].is_empty()) {
+                let c = (on(t, s), *l, t, s);
+                if *l + EPS >= slot.hours && best.is_none_or(|b| (c.0, c.1) > (b.0, b.1)) {
+                    best = Some(c);
+                }
+            }
+        }
+        let Some((_, _, t, s)) = best else { break };
+        out[s].push((needs[t].0.clone(), slots[s].hours));
+        left[t] = (left[t] - slots[s].hours).max(0.0);
+    }
+    // Then the rest, by the middle of the days each task was worked on (no activity: last).
+    let middle = |t: usize| {
+        let all: f64 = (0..slots.len()).map(|s| on(t, s)).sum();
+        if all > 0.0 { (0..slots.len()).map(|s| s as f64 * on(t, s)).sum::<f64>() / all } else { f64::MAX }
+    };
+    let mut order: Vec<(f64, usize)> = (0..needs.len()).map(|t| (middle(t), t)).collect();
+    order.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| needs[a.1].0.cmp(&needs[b.1].0)));
+    let mut rest = order.into_iter().map(|x| x.1).filter(|t| left[*t] > EPS).collect::<Vec<_>>().into_iter().peekable();
+    for (s, slot) in slots.iter().enumerate().filter(|(s, _)| out[*s].is_empty()).collect::<Vec<_>>() {
+        let mut free = slot.hours;
+        while let Some(&t) = rest.peek().filter(|_| free > EPS) {
+            let h = left[t].min(free);
+            out[s].push((needs[t].0.clone(), h));
+            left[t] -= h;
+            free -= h;
+            if left[t] <= EPS {
+                rest.next();
+            }
+        }
+        // Half-hour steps that still add up to the day.
+        out[s] = split_hours(&out[s], slot.hours);
+    }
+    out
+}
+
+/// The same day with these hours on it.
+pub fn with_hours(day: &TsDay, parts: &[(String, f64)], tasks: &HashMap<String, TaskInfo>) -> TsDay {
+    let mut records = merge_records(to_records(&day.date, parts, tasks));
+    records.sort_by(|a, b| b.man_hour.total_cmp(&a.man_hour).then_with(|| a.task_id.cmp(&b.task_id)));
+    let (kind, label) = match day.kind {
+        "empty" => ("work", if day.ot_hours > 0.0 { "OT".into() } else { String::new() }),
+        k => (k, day.label.clone()),
+    };
+    TsDay { kind, label, total: sum(&records), records, ..day.clone() }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1049,6 +1120,35 @@ mod tests {
         );
         assert!(o.overridden);
         assert_eq!((o.total, o.records[0].date.as_str()), (8.0, "2026-12-01"));
+    }
+
+    #[test]
+    fn half_day_leave_without_work_is_still_half_a_day() {
+        let d = day("2026-12-08", DayInput { leave: leave("Annual leave", true), ..Default::default() });
+        assert_eq!((d.kind, d.total), ("half", 0.0));
+        assert_eq!(day_capacity(&d, &PointsConfig::default()), (1.0, 0.0));
+    }
+
+    #[test]
+    fn points_fill_the_days() {
+        let slot = |hours: f64, a: &[(&str, f64)]| Slot { hours, activity: w(a) };
+        // 2 points are a whole day, and it is the day the task was worked on most.
+        let days = [slot(8.0, &[("a", 1.0), ("b", 7.0)]), slot(8.0, &[("a", 5.0), ("c", 3.0)]), slot(8.0, &[])];
+        let out = fill_days(&sp(&[("a", 8.0), ("b", 6.0), ("c", 10.0)]), &days);
+        assert_eq!(out[1], sp(&[("a", 8.0)]));
+        for (o, s) in out.iter().zip(&days) {
+            assert_eq!(o.iter().map(|x| x.1).sum::<f64>(), s.hours, "{out:?}");
+        }
+        for (id, h) in [("a", 8.0), ("b", 6.0), ("c", 10.0)] {
+            let got: f64 = out.iter().flatten().filter(|x| x.0 == id).map(|x| x.1).sum();
+            assert_eq!(got, h, "{id} {out:?}");
+        }
+        // Half a day, and needs that add up to something else: every day is still full.
+        let days = [slot(8.0, &[]), slot(4.0, &[]), slot(8.0, &[])];
+        let out = fill_days(&sp(&[("a", 1.0), ("b", 7.0), ("c", 5.0)]), &days);
+        assert_eq!(out.iter().map(|d| d.iter().map(|x| x.1).sum::<f64>()).collect::<Vec<_>>(), [8.0, 4.0, 8.0], "{out:?}");
+        assert!(fill_days(&[], &days).is_empty() && fill_days(&sp(&[("a", 0.0)]), &days).is_empty());
+        assert!(fill_days(&sp(&[("a", 8.0)]), &[]).is_empty());
     }
 
     #[test]

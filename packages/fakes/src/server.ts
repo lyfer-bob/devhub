@@ -12,10 +12,12 @@ import { createFakeTelegram, FAKE_OWNER, FAKE_STRANGER } from './telegram';
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 
-// DEVHUB_TODAY (tests) pins the fake's relative dates (leave / OT on the weekdays before it).
+// DEVHUB_TODAY (tests, screenshots) pins the fakes' relative dates: leave / OT on the weekdays
+// before it, meetings around it.
 const pinned = process.env.DEVHUB_TODAY;
-const notion = createFakeNotion(pinned ? { today: new Date(`${pinned}T15:00:00`) } : {});
-const google = createFakeGoogle();
+const day = (time: string) => (pinned ? { today: new Date(`${pinned}T${time}`) } : {});
+const notion = createFakeNotion(day('15:00:00'));
+const google = createFakeGoogle(day('13:20:00'));
 const github = createFakeGitHub();
 const telegram = createFakeTelegram({
   pollWaitMs: Number(process.env.DEVHUB_FAKE_TG_POLL_MS ?? 300),

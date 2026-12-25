@@ -16,6 +16,36 @@ test('nothing opens by itself on a fresh start', async ({ page }) => {
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
+test('a very long session title is cut, Home never scrolls sideways', async ({ page }) => {
+  await page.route(/\/claude\/projects$/, (r) =>
+    r.fulfill({
+      json: [{ id: 1, name: 'acme', path: '/tmp/acme', addedAt: '2026-12-01', untrusted: [] }],
+    }),
+  );
+  await page.route(/\/claude\/projects\/1\/sessions$/, (r) =>
+    r.fulfill({
+      json: [
+        {
+          id: 'a',
+          title: 'ข้อความยาวมาก long title '.repeat(20),
+          lastModified: Date.now(),
+          customTitle: false,
+        },
+      ],
+    }),
+  );
+  await openApp(page);
+  const row = page.locator('.task-row', { hasText: 'long title' });
+  await expect(row).toBeVisible();
+  const wide = await row.evaluate((e) => {
+    const over: string[] = [];
+    for (let p = e.parentElement; p; p = p.parentElement)
+      if (p.scrollWidth > p.clientWidth + 1) over.push(p.className || p.tagName);
+    return over;
+  });
+  expect(wide).toEqual([]);
+});
+
 test('opens the shell and strips the token from the URL', async ({ page }) => {
   await openApp(page);
   expect(page.url()).not.toContain('token=');

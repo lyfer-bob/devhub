@@ -65,7 +65,7 @@ fn status_of(t: &Task) -> impl Iterator<Item = &str> {
     })
 }
 
-fn refused(status: &str) -> String {
+pub(crate) fn refused(status: &str) -> String {
     crate::tr!(
         "Tasks in \"{status}\" are the lead's: DevHub does not change them, and does not move a task there",
         "task ที่อยู่ใน \"{status}\" หัวหน้าปรับได้คนเดียว: DevHub จะไม่แก้ และไม่ย้าย task ไปสถานะนี้"

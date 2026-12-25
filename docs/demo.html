@@ -80,9 +80,9 @@ button,input,select,textarea{font:inherit;color:inherit}
 .card-h .sub{color:var(--muted);font-weight:400;font-size:var(--fs-sm)}
 .card-b{padding:14px}
 .grid{display:grid;gap:14px}
-.g4{grid-template-columns:repeat(4,1fr)}
-.g3{grid-template-columns:repeat(3,1fr)}
-.g2{grid-template-columns:1fr 1fr}
+.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
 .stat{padding:14px 16px}
 .stat .lbl{color:var(--muted);font-size:var(--fs-sm);display:flex;align-items:center;gap:6px}
 .stat .val{font-size:var(--fs-2xl);font-weight:600;letter-spacing:-.02em;margin-top:4px}
@@ -462,7 +462,7 @@ table.t tr:hover td{background:var(--panel2)}
 <body>
 <div class="app">
   <aside class="sidebar">
-    <div class="brand"><div class="logo">D</div><div><b>DevHub</b><small class="num" title="DevHub version 1.3.0">v1.3.0 · local</small></div></div>
+    <div class="brand"><div class="logo">D</div><div><b>DevHub</b><small class="num" title="DevHub version 1.4.0">v1.4.0 · local</small></div></div>
     <div class="search-btn" id="openPal"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span data-i="search">Search or run…</span><span class="kbd">⌘K</span></div>
     <nav class="nav" id="nav"></nav>
     <div class="sidebar-foot">
@@ -537,14 +537,14 @@ const PROJECTS = {A:{name:'Customer Portal', code:'PRJ-CP', color:'var(--accent)
    = 8 x 2 = 16. So far (Mon Break Down, today Fri): 4 man-days x 2 = 8, split by hours x difficulty between the sprint's tasks that are In progress or in Review. */
 const SPRINT = {n:24, dates:'30 Nov – 11 Dec', cap:16};
 let TASKS = [
-  {id:'DEV-142', title:'Rate limit for login API', p:'A', who:'Alex', st:'prog', hrs:10, days:2, diff:4, pt:3.5, due:'5 Dec', day:5, sprint:24},
+  {id:'DEV-142', title:'Rate limit for login API', p:'A', who:'Alex', st:'prog', hrs:14, days:3, diff:4, pt:3.5, due:'5 Dec', day:5, sprint:24},
   {id:'DEV-150', title:'Refresh token rotation', p:'A', who:'Alex', st:'prog', hrs:4, days:1, diff:3, pt:1, due:'8 Dec', day:8, sprint:24},
   {id:'DEV-151', title:'Webhook retry + dead letter queue', p:'B', who:'Alex', st:'todo', hrs:0, days:0, diff:5, due:'11 Dec', day:11, sprint:24},
   {id:'DEV-139', title:'Fix empty payload causing 500', p:'B', who:'Alex', st:'done', hrs:3, days:1, diff:2, due:'2 Dec', day:2, sprint:24},
-  {id:'DEV-147', title:'Monthly report export page', p:'C', who:'Alex', st:'review', hrs:6, days:2, diff:3, pt:1.75, due:'7 Dec', day:7, sprint:24},
+  {id:'DEV-147', title:'Monthly report export page', p:'C', who:'Alex', st:'review', hrs:7, days:2, diff:3, pt:1.75, due:'7 Dec', day:7, sprint:24},
   {id:'DEV-144', title:'Dark mode for admin console', p:'C', who:'Alex', st:'done', hrs:4, days:1, diff:2, due:'1 Dec', day:1, sprint:24},
   {id:'DEV-153', title:'Move cron job to queue worker', p:'B', who:'Alex', st:'todo', hrs:0, days:0, diff:4, due:'11 Dec', day:11, sprint:24},
-  {id:'DEV-146', title:'Audit log for permission changes', p:'A', who:'Alex', st:'review', hrs:5, days:1, diff:4, pt:1.75, due:'5 Dec', day:5, sprint:24},
+  {id:'DEV-146', title:'Audit log for permission changes', p:'A', who:'Alex', st:'review', hrs:7, days:1, diff:4, pt:1.75, due:'5 Dec', day:5, sprint:24},
   {id:'DEV-137', title:'Order list pagination', p:'B', who:'Alex', st:'done', hrs:0, days:0, diff:1, due:'27 Nov', day:0, sprint:23},
   {id:'DEV-148', title:'Search filters on the orders page', p:'B', who:'Sam', st:'prog', hrs:9, days:2, diff:3, due:'8 Dec', day:8, sprint:24},
   {id:'DEV-152', title:'Invoice PDF layout', p:'B', who:'Sam', st:'review', hrs:5, days:1, diff:2, due:'4 Dec', day:4, sprint:24},
@@ -1163,12 +1163,12 @@ INIT.cal = () => {
   show('Day');
 };
 
-/* Timesheet: Mon-Fri is always 8 h, split between that day's tasks in steps of 0.5 */
+/* Timesheet: Mon-Fri is always 8 h; the hours follow the sprint points (2 pt = 8 h) */
 const MONTHS = {
   10:{name:'November', len:30, leave:{13:'Sick leave',24:'Annual leave'}, bd:[2,16,30], hol:{}, ot:{21:4}, last:30},
   11:{name:'December', len:31, leave:{}, bd:[14,28], hol:{10:'Constitution Day',31:"New Year's Eve"}, ot:{}, last:4}
 };
-const DEC_DAYS = {1:[['DEV-144',4],['DEV-147',4]], 2:[['DEV-146',5],['DEV-139',3]], 3:[['DEV-142',6],['DEV-147',2]], 4:[['DEV-142',4],['DEV-150',4]]};
+const DEC_DAYS = {1:[['DEV-146',7],['DEV-147',1]], 2:[['DEV-147',6],['DEV-142',2]], 3:[['DEV-142',8]], 4:[['DEV-142',4],['DEV-150',4]]};
 const DAYPLAN = [['DEV-137'],['DEV-137','DEV-139'],['DEV-139'],['DEV-144'],['DEV-144','DEV-137'],['DEV-144']];
 let tsMonth = 11;
 function buildMonth(m){
@@ -1298,8 +1298,8 @@ function renderPts(){
       <svg viewBox="0 0 320 170" width="100%">${hist.map(([s,v,c=v],i)=>{const bh=v/hmax*115, ch=c/hmax*115, x=20+i*60; return `<rect x="${x-3}" y="${140-ch}" width="42" height="${ch}" rx="6" fill="none" stroke="var(--faint)" stroke-dasharray="3 3"/><rect x="${x}" y="${140-bh}" width="36" height="${bh}" rx="5" fill="${i===4?'var(--accent)':'var(--panel3)'}"/><text x="${x+18}" y="${132-ch}" text-anchor="middle" font-size="9" fill="var(--text)" font-weight="600">${v}/${c}</text><text x="${x+18}" y="158" text-anchor="middle" font-size="9" fill="var(--muted)">${s}</text>`;}).join('')}</svg>
     </div></div>
     <div class="card"><div class="card-h"><span style="white-space:nowrap">Points per task</span><span class="sub">2 pt a day (half day 1, OT h ÷ 4) split by hours × difficulty · in steps of 0.25 · the current sprint counts only In progress / Review · difficulty from "Difficulty"</span></div>
-      <table class="t"><thead><tr><th>Task</th><th class="right">Actual h</th><th class="right">Days</th><th class="right">Difficulty</th><th class="right">Point</th></tr></thead><tbody>
-      ${sorted.map(t=>`<tr><td><span class="mono muted">${t.id}</span> ${t.title}</td><td class="right num">${t.hrs}</td><td class="right num">${t.days}</td><td class="right num">${t.diff}</td><td class="right"><span class="tag accent num" style="font-size:var(--fs-sm)">${points(t)} pt</span></td></tr>`).join('')}
+      <table class="t"><thead><tr><th>Task</th><th class="right">Man-hours</th><th class="right">Days</th><th class="right">Difficulty</th><th class="right">Point</th></tr></thead><tbody>
+      ${sorted.map(t=>`<tr><td><span class="mono muted">${t.id}</span> ${t.title}</td><td class="right num">${points(t)*4}</td><td class="right num">${name==='Alex'?t.days:Math.max(1,Math.ceil(points(t)/2))}</td><td class="right num">${t.diff}</td><td class="right"><span class="tag accent num" style="font-size:var(--fs-sm)">${points(t)} pt</span></td></tr>`).join('')}
       </tbody></table></div>
   </div>
   <div class="card mt"><div class="card-h">Points summary for your lead${name?`<span class="sub">${name}</span>`:''}<button class="btn ghost sm" id="copyPts" style="margin-left:auto">Copy</button></div><pre class="card-b pts-summary">${summary}</pre></div>`;
@@ -1335,7 +1335,7 @@ R.tg = () => `
       <div class="hint">Holidays and your leave are skipped. If the computer is off at that time, it goes out as soon as DevHub runs again.</div>
     </div></div>
     <div class="card"><div class="card-h">Commands<span class="sub">Choose a session once with /sessions, then just type to Claude</span></div><table class="t"><tbody>
-      ${[['/today',"Today's meetings + tasks in progress"],['/tasks','Tasks in progress'],['/task &lt;ID&gt; &lt;status&gt;','Change a task status in Notion'],['/hours',"This month's man-hours + sprint points"],['/git &lt;repo&gt;','Current branch, latest commit, ahead/behind'],['/sessions','Choose the Claude session to talk to'],['/new','Start a new Claude session'],['/claude &lt;project&gt; &lt;prompt&gt;','New session and first message in one line'],['/mode','How freely Claude works from the phone (auto at first)'],['/stop','Stop Claude'],['/help','All commands']].map(([c,d])=>`<tr><td class="mono">${c}</td><td>${d}</td></tr>`).join('')}
+      ${[['/today',"Today's meetings + tasks in progress"],['/tasks','Tasks in progress'],['/task &lt;ID&gt; &lt;status&gt;','Change a task status in Notion'],['/hours',"This month's man-hours + sprint points"],['/git','Current branch, latest commit, ahead/behind'],['/sessions','Choose the Claude session to talk to'],['/new','Start a new Claude session'],['/leave','Leave the chosen session'],['/claude &lt;project&gt; &lt;prompt&gt;','New session and first message in one line'],['/mode','How freely Claude works from the phone (auto at first)'],['/stop','Stop Claude'],['/help','All commands']].map(([c,d])=>`<tr><td class="mono">${c}</td><td>${d}</td></tr>`).join('')}
     </tbody></table></div>
     <div class="card"><div class="card-h">Command log<span class="sub">Every command the bot received, including from other users</span></div>
       <div class="task-row"><span class="muted num">16:31</span><span class="ttl">add tests for the login endpoint</span><span class="tag green">Done</span></div>
@@ -1363,11 +1363,22 @@ INIT.tg = () => {
   const fresh=(txt,rows)=>{ cur=null; card(txt,rows); };
   const SESS=[['Login endpoint','api-server · 5 min'],['Rate limit for login API','api-server · 2 h'],['Dark mode for the settings page','web-app · yesterday']];
   const menu=head=>card(`${head}\n\n${SESS.map(([t,w],i)=>`${i+1}. ${t}\n     ${w}`).join('\n')}`,
-    [...SESS.map(([t],i)=>[[`${i+1} · ${t}`,()=>pick(`${i<2?'api-server':'web-app'} · ${t}`)]]),[['➕ New session',()=>pick('api-server · new session')],['📁 All sessions',()=>toast('Every project and its sessions, six at a time')]]]);
+    [...SESS.map(([t],i)=>[[`${i+1} · ${t}`,()=>pick(`${i<2?'api-server':'web-app'} · ${t}`)]]),[['➕ New session',()=>pick('api-server · new session')],['📁 All sessions',()=>toast('Every project and its sessions, six at a time')]],[...(on?[['🚪 Leave session',leave]]:[]),['✖️ Cancel',()=>card(on?`✖️ Cancelled\nYou are still talking to: ${on}`:'✖️ Cancelled',[choose])]]]);
+  let on='';
+  const choose=[['💬 Choose a session',()=>menu('💬 Choose a Claude session')]];
+  const leave=()=>{ const was=on; on=''; card(was?`🚪 Left: ${was}\n\nThe next message you type asks which session it goes to.`:'No session is chosen · /sessions chooses one',[choose]); };
   const MODES=[['Auto','works by itself, asks only when unsure'],['Ask first','asks here before commands and edits'],['Accept edits','edits files by itself, asks before commands'],['Plan only','reads and plans, changes nothing']];
   let mode=0;
   const modes=()=>card(`⚙️ Mode of Claude from the phone\n\n${MODES.map(([m,d],i)=>`${i===mode?'✅ ':''}${m}\n     ${d}`).join('\n')}`,MODES.map(([m],i)=>[[`${i===mode?'✅ ':''}${m}`,()=>{mode=i;modes();}]]));
-  const pick=name=>{ card(`💬 ${name}\n\nJust type: your messages now go to this session.`,[[['🔁 Another session',()=>menu('💬 Choose a Claude session')],[`⚙️ ${MODES[mode][0]}`,()=>{cur=null;modes();}]]]); if(!n++) setTimeout(ask,600); };
+  const pick=name=>{ on=name; card(`💬 ${name}\n\nJust type: your messages now go to this session.`,[[['🔁 Another session',()=>menu('💬 Choose a Claude session')],[`⚙️ ${MODES[mode][0]}`,()=>{cur=null;modes();}]],[['🚪 Leave session',leave]]]); if(!n++) setTimeout(ask,600); };
+  const repos=()=>card('📦 Which repo?',['api-server','web-app'].map(r=>[[`📦 ${r}`,()=>card(`📦 ${r}\nbranch: main → origin/main\nLatest: a1b2c3d Add rate limit (2 hours ago)\nUncommitted files: 0`,[[['‹ Repos',repos]]])]]));
+  const back=()=>[['🗂 Tasks in progress',tasks]];
+  const tasks=()=>{ const l=TASKS.filter(t=>t.who==='Alex'&&(t.st==='prog'||t.st==='review'));
+    card(`🗂 Tasks in progress: ${l.length}\n${l.map(t=>`• ${t.id} ${t.title} (${ST[t.st].n})`).join('\n')}\n\nTap a task to change its status.`,[...l.map(t=>[[`${t.id} ${t.title}`,()=>status(t)]]),[[`📋 All tasks (${mine().length})`,every]]]); };
+  const mine=()=>TASKS.filter(t=>t.who==='Alex');
+  const every=()=>card(`📋 All tasks: ${mine().length} · page 1/1\n${mine().map(t=>`• ${t.id} ${t.title} (${ST[t.st].n})`).join('\n')}\n\nTap a task to change its status.`,[...mine().filter(t=>!LOCKED.includes(t.st)).map(t=>[[`${t.id} ${t.title}`,()=>status(t)]]),back()]);
+  const status=t=>{ const all=Object.entries(ST).filter(([k])=>!LOCKED.includes(k)).map(([k,s])=>[`${k===t.st?'✅ ':''}${s.n}`,()=>{ t.st=k; card(`✅ ${t.id} ${t.title} → ${s.n}`,[[['✏️ Change again',()=>status(t)]],back()]); }]);
+    const kb=[]; while(all.length) kb.push(all.splice(0,2)); card(`🗂 ${t.id} ${t.title}\nStatus: ${ST[t.st].n}\n\nChange it to:`,[...kb,back()]); };
   const Q=[{h:'Kind of tests',q:'Which tests should I add?',many:true,o:[['Unit','fast, no database',true],['Integration','with a test database']]},{h:'Blocked accounts',q:'Also test blocked accounts?',o:[['Yes','one more case',true],['No','only right and wrong password']]}];
   const got=[[],[]]; let at=0;
   const ask=()=>{ cur=null; at=0; quest(); };
@@ -1390,10 +1401,12 @@ INIT.tg = () => {
     setTimeout(()=>{
       if(v.startsWith('/hours')) add('tg-bot','Dec 2026 to date: 32 h\nNov 2026: 156 h (OT 4)\n\nSprint 24: 8 / 16 pt');
       else if(v.startsWith('/today')) add('tg-bot','📅 14:00 Sprint review\n📅 16:00 1:1\n\n🔨 DEV-142 Rate limit for login API\n🔨 DEV-150 Refresh token rotation');
-      else if(v.startsWith('/tasks')) add('tg-bot',TASKS.filter(t=>t.who==='Alex').filter(t=>t.st==='prog'||t.st==='review').map(t=>`${t.id} · ${ST[t.st].n}\n${t.title}`).join('\n\n'));
-      else if(v.startsWith('/sessions')){ cur=null; menu('💬 Choose a Claude session'); }
+      else if(v.startsWith('/task')){ cur=null; tasks(); }
+      else if(v==='/git'||v==='/repo'){ cur=null; repos(); }
+      else if(v.startsWith('/session')){ cur=null; menu('💬 Choose a Claude session'); }
+      else if(v==='/leave'||v==='/cancel'){ cur=null; leave(); }
       else if(v.startsWith('/mode')){ const i=['auto','default','acceptedits','plan'].indexOf(v.slice(5).trim().toLowerCase()); if(i>=0) mode=i; cur=null; modes(); }
-      else add('tg-bot','In this demo try /sessions, /mode, /today, /tasks or /hours');
+      else add('tg-bot','In this demo try /sessions, /leave, /mode, /tasks, /git, /today or /hours');
     },500);};
   document.getElementById('tgSend').onclick=send;
   document.getElementById('tgIn').onkeydown=e=>{if(e.key==='Enter')send();};

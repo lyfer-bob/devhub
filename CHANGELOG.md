@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.4.0 — 2026-12-26
+
+- **The timesheet follows the sprint points**: 2 points = 8 h. It lists only the tasks that have points,
+  a task with 2 points gets a whole day of its own, and a task's hours over the sprint are its points × 4.
+  Hours you typed yourself stay. This also changes the days of past months.
+- **Telegram: leave a session.** `/leave` (or **Leave session** under the session message) stops sending your
+  messages to it, and **Cancel** closes the session menu without choosing.
+- **Telegram: change a task's status by tapping.** `/tasks` lists your tasks as buttons: tap one, then its
+  new status; **All tasks** shows the ones not in progress. `/task 142 done` still works, now with the number alone too.
+- **Telegram: less to type.** `/git` shows your repos as buttons, small typing mistakes are understood or get a
+  hint, and a message that waits for a session is shown above the choices.
+- **Fixed**: `/claude acme web …` started in another project whose name also has the word "acme". Names with
+  spaces work now, and when the project is not clear you are asked.
+- **Fixed**: `/tasks` and `/today` on Telegram listed everybody's tasks; the filter of the Tasks page counts now.
+- **Fixed**: half-day leave without any work that day was worth 2 points instead of 1.
+- **Fixed**: Home no longer scrolls sideways when a recent Claude session has a very long title.
+
 ## 1.3.0 — 2026-12-25
 
 - **Telegram: talk to Claude without commands.** Tap a session once (`/sessions`, or type first and

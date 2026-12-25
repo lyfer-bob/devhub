@@ -453,10 +453,65 @@ async fn counts_only_my_tasks() {
     t.filter_me().await;
     t.c.notion.sync(&t.c, true).await.unwrap();
     let ts = t.ts("2026-12").await;
+    // Only mine, and as many hours as their points stand for.
     assert_eq!(
         hours(day(&ts, "2026-12-04")),
-        hm(&[("DEV-141", 4.0), ("DEV-143", 4.0)])
+        hm(&[("DEV-141", 3.0), ("DEV-143", 5.0)])
     );
+}
+
+/// Hours per task over some days of the timesheet.
+fn sheet(ts: &Value, from: &str, to: &str) -> BTreeMap<String, f64> {
+    let mut out = BTreeMap::new();
+    for d in ts["days"].as_array().unwrap().iter().filter(|d| (from..=to).contains(&d["date"].as_str().unwrap())) {
+        for (k, h) in hours(d) {
+            *out.entry(k).or_insert(0.0) += h;
+        }
+    }
+    out
+}
+
+fn points_as_hours(p: &Value) -> BTreeMap<String, f64> {
+    let of = |x: &Value| (x["taskId"].as_str().unwrap().to_string(), x["points"].as_f64().unwrap() * 4.0);
+    p["tasks"].as_array().unwrap().iter().map(of).collect()
+}
+
+#[tokio::test]
+async fn the_timesheet_follows_the_points() {
+    let t = team().await;
+    let me = format!("/points?person={ME}");
+    // Sprint 103: Tue 1 Dec is its Break Down day, Wed 2 h OT on DEV-143, Thu sick leave, today is Fri.
+    let (_, p) = t.get(&me).await;
+    let ts = t.ts("2026-12").await;
+    assert_eq!(p["total"], 4.5);
+    assert_eq!(sheet(&ts, "2026-12-02", "2026-12-04"), points_as_hours(&p), "{p}");
+    for x in p["tasks"].as_array().unwrap() {
+        assert_eq!(x["hours"].as_f64().unwrap(), x["points"].as_f64().unwrap() * 4.0, "{x}");
+    }
+    assert_eq!(day(&ts, "2026-12-02")["total"], 10);
+    assert_eq!(day(&ts, "2026-12-04")["total"], 8);
+    assert!(hours(day(&ts, "2026-12-02"))["DEV-143"] >= 2.0, "overtime stays on its task and day");
+    assert_eq!(day(&ts, "2026-12-03")["total"], 0);
+
+    // A status that earns no points has no hours either: DEV-143 (In review) keeps only its OT.
+    let (_, mut cfg) = t.get("/config").await;
+    cfg["pointStatuses"] = json!(["in progress"]);
+    assert_eq!(call(&t.c, "PUT", "/dashboard/config", Some(cfg.clone())).await.0, 200);
+    let ts = t.ts("2026-12").await;
+    assert_eq!(hours(day(&ts, "2026-12-02"))["DEV-143"], 2.0);
+    assert!(!hours(day(&ts, "2026-12-04")).contains_key("DEV-143"));
+    cfg["pointStatuses"] = json!([]);
+    assert_eq!(call(&t.c, "PUT", "/dashboard/config", Some(cfg)).await.0, 200);
+
+    // Hours typed by hand stay; the other days still add up.
+    let page = day(&ts, "2026-12-02")["records"].as_array().unwrap().iter().find(|r| r["taskId"] == "DEV-141").unwrap()["pageId"].clone();
+    let rec = json!({ "date": "2026-12-04", "pageId": page, "taskId": "DEV-141", "title": "", "projectName": "Customer Portal", "projectCode": "CP-01", "manHour": 8 });
+    let put = call(&t.c, "PUT", "/dashboard/timesheet/overrides/2026-12-04", Some(json!({ "records": [rec] }))).await;
+    assert_eq!(put.0, 200);
+    let (_, p) = t.get(&me).await;
+    let ts = t.ts("2026-12").await;
+    assert_eq!(hours(day(&ts, "2026-12-04")), hm(&[("DEV-141", 8.0)]));
+    assert_eq!(sheet(&ts, "2026-12-02", "2026-12-04"), points_as_hours(&p), "{p}");
 }
 
 #[tokio::test]
@@ -656,14 +711,14 @@ async fn points_with_reasons_and_configurable_thresholds() {
             a["points"].as_f64(),
             a["difficulty"]["source"].as_str()
         ),
-        (Some(20.0), Some(4.75), Some("notion"))
+        (Some(19.0), Some(4.75), Some("notion"))
     );
     // 02/12 had 2 h OT (10 h → 2.5 points): 8 h × 3 vs 2 h × 4.
     assert!(a["why"][1].as_str().unwrap().contains("2 of the day's 2.5 points"), "{a}");
     let c = task(&b, "DEV-143");
     assert_eq!(
         (c["hours"].as_f64(), c["points"].as_f64(), c["days"].as_i64()),
-        (Some(6.0), Some(1.75), Some(2))
+        (Some(7.0), Some(1.75), Some(2))
     );
     // So far: Monday is the Break Down day, Thursday sick leave; Tue, Wed, Fri = 3 × 2 + 2 h OT ÷ 4.
     // The days ahead give nothing yet.

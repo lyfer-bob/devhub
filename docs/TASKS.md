@@ -92,7 +92,7 @@ Done when: unit tests cover every timesheet rule (single task, split, weekend, O
 
 - [x] Connections: bot token → pairing code → allowlisted user ID
 - [x] Long polling with offset; ignore all non-allowlisted users
-- [x] Commands: `/today`, `/tasks`, `/task <id> <status>`, `/hours`, `/git <repo>`, `/claude <project> <prompt>`, `/sessions`, `/new`, `/stop`
+- [x] Commands: `/today`, `/tasks`, `/task <id> <status>`, `/hours`, `/git`, `/claude <project> <prompt>`, `/sessions`, `/new`, `/leave`, `/mode`, `/stop`
 - [x] Claude progress by editing one message every 2–3 s; replies > 4,096 chars split or sent as file
 - [x] Approvals via inline keyboard (`callback_query`), same rules as the app
 - [x] Command log page + kill switch; adapter interface for future LINE/Slack

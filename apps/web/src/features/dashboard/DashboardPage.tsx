@@ -258,7 +258,7 @@ function PointsView() {
               <thead>
                 <tr>
                   <th>Task</th>
-                  <th className="right">{t('Actual h', 'ชม. จริง')}</th>
+                  <th className="right">{t('Man-hours', 'Man-hour')}</th>
                   <th className="right">{t('Days', 'วัน')}</th>
                   <th className="right">{t('Difficulty', 'ความยาก')}</th>
                   <th className="right">Point</th>

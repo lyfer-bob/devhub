@@ -26,11 +26,10 @@ export const TG_COMMANDS: TgCommand[] = [
     ['<ID> <status>', '<ID> <สถานะ>'],
   ),
   cmd('/hours', ["This month's man-hours + sprint points", 'man-hour เดือนนี้ + point ของ sprint']),
-  cmd(
-    '/git',
-    ['Current branch, latest commit, ahead/behind', 'branch ปัจจุบัน, commit ล่าสุด, ahead/behind'],
-    ['<repo>', '<repo>'],
-  ),
+  cmd('/git', [
+    'Current branch, latest commit, ahead/behind',
+    'branch ปัจจุบัน, commit ล่าสุด, ahead/behind',
+  ]),
   cmd('/sessions', ['Choose the Claude session to talk to', 'เลือก Claude session ที่จะคุย']),
   cmd('/new', ['Start a new Claude session', 'เริ่ม Claude session ใหม่']),
   cmd(
@@ -38,6 +37,7 @@ export const TG_COMMANDS: TgCommand[] = [
     ['New session and first message in one line', 'เริ่ม session ใหม่พร้อมคำสั่งในบรรทัดเดียว'],
     ['<project> <prompt>', '<project> <คำสั่ง>'],
   ),
+  cmd('/leave', ['Leave the chosen session', 'ออกจาก session ที่เลือกไว้']),
   cmd('/mode', [
     'How freely Claude works from the phone (auto at first)',
     'ให้ Claude ทำงานเองแค่ไหนเมื่อสั่งจากมือถือ (เริ่มต้น auto)',

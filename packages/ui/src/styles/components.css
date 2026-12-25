@@ -338,14 +338,15 @@ textarea {
   display: grid;
   gap: 14px;
 }
+/* minmax(0, …): a long text is cut, it does not make the page wider. */
 .g4 {
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .g3 {
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .g2 {
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .stat {
   padding: 14px 16px;

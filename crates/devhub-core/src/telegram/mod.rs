@@ -10,6 +10,7 @@ pub mod daily;
 pub mod rich;
 pub mod sessions;
 pub mod summary;
+pub mod tasks;
 pub mod text;
 
 use std::future::Future;

@@ -1,10 +1,10 @@
-//! Dashboard: timesheet (8 h/day split by activity), points, overview and exports. Inputs come
+//! Dashboard: timesheet (8 h/day, following the points), points, overview and exports. Inputs come
 //! from the Notion cache, git, Claude sessions and Google Calendar; nothing is written to Notion.
 
 pub mod leave;
 pub mod rules;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
@@ -1153,11 +1153,27 @@ struct Days {
     days: Vec<TsDay>,
     board: std::sync::Arc<Board>,
     who: Who,
-    /// Per task: commits, distinct Claude sessions.
-    counts: HashMap<String, (usize, HashSet<String>)>,
+    /// Commits and Claude sessions that count: (date, task page, kind, ref).
+    marks: Vec<(String, String, String, String)>,
     tasks: IndexMap<String, TaskInfo>,
     notion: NotionDays,
     cal: CalDays,
+}
+
+impl Days {
+    /// Per task, from `from` to `to`: commits, distinct Claude sessions.
+    fn counts(&self, from: &str, to: &str) -> HashMap<&str, (usize, HashSet<&str>)> {
+        let mut out: HashMap<&str, (usize, HashSet<&str>)> = HashMap::new();
+        for (_, page, kind, r) in self.marks.iter().filter(|m| m.0.as_str() >= from && m.0.as_str() <= to) {
+            let c = out.entry(page).or_default();
+            if kind == "commit" {
+                c.0 += 1;
+            } else {
+                c.1.insert(r);
+            }
+        }
+        out
+    }
 }
 
 fn weight(kind: &str) -> f64 {
@@ -1201,7 +1217,7 @@ async fn days(core: &Core, from: &str, to: &str, pick: &Pick) -> R<Days> {
         rows
     };
     let mut weights: HashMap<String, HashMap<String, f64>> = HashMap::new();
-    let mut counts: HashMap<String, (usize, HashSet<String>)> = HashMap::new();
+    let mut marks = Vec::new();
     // Status / in-progress marks count only for the user's own tasks; commits (by the user's git
     // identity) and sessions always count.
     let mine = match &who.tasks {
@@ -1219,16 +1235,12 @@ async fn days(core: &Core, from: &str, to: &str, pick: &Pick) -> R<Days> {
             continue;
         }
         *weights
-            .entry(date)
+            .entry(date.clone())
             .or_default()
             .entry(page.clone())
             .or_default() += weight(&kind);
-        let c = counts.entry(page).or_default();
-        if kind == "commit" {
-            c.0 += 1;
-        }
-        if kind == "session" {
-            c.1.insert(r);
+        if matches!(kind.as_str(), "commit" | "session") {
+            marks.push((date, page, kind, r));
         }
     }
     let mut notion = notion_days(core, &b, &who).await;
@@ -1273,7 +1285,7 @@ async fn days(core: &Core, from: &str, to: &str, pick: &Pick) -> R<Days> {
         days,
         board: b,
         who,
-        counts,
+        marks,
         tasks,
         notion,
         cal,
@@ -1303,10 +1315,45 @@ struct Timesheet {
     extra: Days,
 }
 
+/// The month's days. The user's own hours follow their sprint points (docs/POINTS.md, section 8).
 async fn timesheet(core: &Core, month: &str, pick: &Pick) -> R<Timesheet> {
     let (from, to) = month_range(month)?;
-    let mut d = days(core, &from, &to, pick).await?;
-    let list = std::mem::take(&mut d.days);
+    let b = board(core).await?.ok_or_else(|| DashError(404, no_mapping().into()))?;
+    // Without knowing who the user is, points may hold other people's tasks: activity decides alone.
+    let me = if Who::new(core, &b, pick).own { only_me(core).await.ok() } else { None };
+    let (d, list) = match me {
+        None => {
+            let mut d = days(core, &from, &to, pick).await?;
+            let list = std::mem::take(&mut d.days);
+            (d, list)
+        }
+        Some(me) => {
+            let (cfg, from_notion) = sprint_config(core).await?;
+            // Whole sprints, and the four before each: difficulty is estimated over those, as on the points page.
+            let first = sprint_of(&from, &cfg);
+            let start = add_days(&first.start, -4 * cfg.sprint_days);
+            let mut d = days(core, &start, &sprint_of(&to, &cfg).end, &me).await?;
+            let mut list = std::mem::take(&mut d.days);
+            let mut scored = list.clone();
+            first_day_is_break_down(&mut scored, &cfg);
+            let mut s = first;
+            while s.start <= to {
+                let since = add_days(&s.start, -4 * cfg.sprint_days);
+                let of_sprint = |x: &&TsDay| x.date >= s.start && x.date <= s.end;
+                let sprint_days: Vec<TsDay> = scored.iter().filter(of_sprint).cloned().collect();
+                let score = score(&d, &sprint_days, &d.counts(&since, &s.end), &cfg, from_notion);
+                for day in follow_points(&d, &sprint_days, &score, s.number, &cfg) {
+                    if let Some(x) = list.iter_mut().find(|x| x.date == day.date) {
+                        *x = day;
+                    }
+                }
+                s = sprint_of(&add_days(&s.end, 1), &cfg);
+            }
+            list.retain(|x| x.date >= from && x.date <= to);
+            d.who = Who::new(core, &d.board, pick);
+            (d, list)
+        }
+    };
     let summary = summarize(&list);
     let json = json!({
         "month": month,
@@ -1817,20 +1864,49 @@ fn points_summary(sprint: i64, who: Option<&str>, total: f64, tasks: &[Value], b
     out.join("\n")
 }
 
-async fn points(core: &Core, offset: i64, pick: &Pick) -> R<Value> {
-    let (cfg, from_notion) = sprint_config(core).await?;
+/// A task's points in a sprint. `hours`: activity hours of the days it shares, only to split them.
+#[derive(Default)]
+struct Acc {
+    hours: f64,
+    points: f64,
+    why: Vec<String>,
+}
+#[derive(Default)]
+struct Cap {
+    normal: f64,
+    ot: f64,
+    /// Points of the days up to today: what the sprint is worth so far.
+    so_far: f64,
+    days_so_far: usize,
+    half_so_far: usize,
+    /// Points of days so far with no counted task.
+    unassigned: f64,
+    full: usize,
+    half: usize,
+    leave: usize,
+    holiday: usize,
+    bd: usize,
+}
+
+/// What the days of some sprints are worth, and how that is split between the tasks.
+struct Score<'a> {
+    acc: HashMap<(i64, &'a str), Acc>,
+    caps: HashMap<i64, Cap>,
+    diffs: HashMap<&'a str, Difficulty>,
+}
+
+fn difficulty_meta(b: &Board) -> Option<&PropertyMeta> {
+    let id = b.mapping.tasks.difficulty.as_ref()?;
+    b.schema.iter().find(|p| &p.id == id)
+}
+
+/// The points of docs/POINTS.md, sections 2 to 4. `list`: the days of whole sprints, with their Break
+/// Down days; `marks`: what the difficulty is estimated from (`Days::counts`).
+fn score<'a>(d: &'a Days, list: &[TsDay], marks: &HashMap<&str, (usize, HashSet<&str>)>, cfg: &PointsConfig, from_notion: bool) -> Score<'a> {
     let today = crate::local_today();
-    let cur = sprint_of(&today, &cfg);
-    let target = sprint_of(&add_days(&cur.start, offset * cfg.sprint_days), &cfg);
-    let first = sprint_of(&add_days(&target.start, -4 * cfg.sprint_days), &cfg);
-    let mut d = days(core, &first.start, &target.end, pick).await?;
-    first_day_is_break_down(&mut d.days, &cfg);
+    let current = sprint_of(&today, cfg).number;
     let m = &d.board.mapping;
-    let diff_meta = m
-        .tasks
-        .difficulty
-        .as_ref()
-        .and_then(|id| d.board.schema.iter().find(|p| &p.id == id));
+    let diff_meta = difficulty_meta(&d.board);
     let difficulty = |t: &Task| -> Difficulty {
         if let Some(meta) = diff_meta {
             let v = t.props.get(&meta.id);
@@ -1846,14 +1922,13 @@ async fn points(core: &Core, offset: i64, pick: &Pick) -> R<Value> {
                 };
             }
         }
-        let (commits, sessions) = d
-            .counts
-            .get(&t.id)
+        let (commits, sessions) = marks
+            .get(t.id.as_str())
             .map(|c| (c.0, c.1.len()))
             .unwrap_or((0, 0));
-        estimate_difficulty(commits, sessions, &cfg)
+        estimate_difficulty(commits, sessions, cfg)
     };
-    let by_id: HashMap<&str, &Task> = d.board.tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+    let by_id: HashMap<&'a str, &'a Task> = d.board.tasks.iter().map(|t| (t.id.as_str(), t)).collect();
 
     // Which tasks count: the ones Notion puts in that sprint (its Sprint relation, when the Tasks
     // filter follows one), and in the current sprint only those in the configured statuses
@@ -1889,40 +1964,17 @@ async fn points(core: &Core, offset: i64, pick: &Pick) -> R<Value> {
         !status_known || option_of(t, status_prop).is_some_and(|(_, n)| wanted.contains(&n.to_lowercase()))
     };
     // With a person picked, only their tasks.
-    let counts = |t: &Task, n: i64| d.who.has(&t.id) && in_sprint(t, n) && (n != cur.number || status_ok(t));
-    let mut diffs: HashMap<&str, Difficulty> = HashMap::new();
+    let counts = |t: &Task, n: i64| d.who.has(&t.id) && in_sprint(t, n) && (n != current || status_ok(t));
+    let mut diffs: HashMap<&'a str, Difficulty> = HashMap::new();
 
     // Each day is worth its timesheet hours at `dayPoints` per 8 h (full day 2, half day 1, OT
     // on top), capped at what the day can hold. Hours × difficulty only decide how that is
     // split between the day's tasks, so one day never goes over without reported OT.
-    #[derive(Default)]
-    struct Acc {
-        hours: f64,
-        points: f64,
-        days: usize,
-        why: Vec<String>,
-    }
-    #[derive(Default)]
-    struct Cap {
-        normal: f64,
-        ot: f64,
-        /// Points of the days up to today: what the sprint is worth so far.
-        so_far: f64,
-        days_so_far: usize,
-        half_so_far: usize,
-        /// Points of days so far with no counted task.
-        unassigned: f64,
-        full: usize,
-        half: usize,
-        leave: usize,
-        holiday: usize,
-        bd: usize,
-    }
-    let mut acc: HashMap<(i64, &str), Acc> = HashMap::new();
+    let mut acc: HashMap<(i64, &'a str), Acc> = HashMap::new();
     let mut caps: HashMap<i64, Cap> = HashMap::new();
-    for day in &d.days {
-        let sprint = sprint_of(&day.date, &cfg).number;
-        let (normal, ot) = day_capacity(day, &cfg);
+    for day in list {
+        let sprint = sprint_of(&day.date, cfg).number;
+        let (normal, ot) = day_capacity(day, cfg);
         let c = caps.entry(sprint).or_default();
         c.normal += normal;
         c.ot += ot;
@@ -1947,10 +1999,10 @@ async fn points(core: &Core, offset: i64, pick: &Pick) -> R<Value> {
         // The day is worth what it can hold (2, half day 1, + OT); the counted tasks that have
         // hours that day share it. Otherwise it goes to the sprint's pool (below).
         let budget = normal + ot;
-        let mut hours: IndexMap<&str, f64> = IndexMap::new();
+        let mut hours: IndexMap<&'a str, f64> = IndexMap::new();
         for r in &day.records {
-            if let Some(p) = r.page_id.as_deref().filter(|p| by_id.contains_key(p)) {
-                if r.man_hour > 0.0 && counts(by_id[p], sprint) {
+            if let Some((&p, t)) = r.page_id.as_deref().and_then(|p| by_id.get_key_value(p)) {
+                if r.man_hour > 0.0 && counts(t, sprint) {
                     *hours.entry(p).or_default() += r.man_hour;
                 }
             }
@@ -1971,13 +2023,12 @@ async fn points(core: &Core, offset: i64, pick: &Pick) -> R<Value> {
             let a = acc.entry((sprint, p)).or_default();
             a.hours += h;
             a.points += pts;
-            a.days += 1;
             a.why.push(if hours.len() == 1 {
-                crate::tr!("{date}: {} h, the only task that day → {} points", "{date}: {} ชม. งานเดียวของวัน → {} point", jn(*h), jn(*pts))
+                crate::tr!("{date}: the only task with work that day ({} h) → {} points", "{date}: งานเดียวที่มีงานในวันนั้น ({} ชม.) → {} point", jn(*h), jn(*pts))
             } else {
                 crate::tr!(
-                    "{date}: {} h × difficulty {} = {} of {} → {} of the day's {} points",
-                    "{date}: {} ชม. × ความยาก {} = {} จาก {} → {} จาก {} point ของวัน",
+                    "{date}: activity {} h × difficulty {} = {} of {} → {} of the day's {} points",
+                    "{date}: กิจกรรม {} ชม. × ความยาก {} = {} จาก {} → {} จาก {} point ของวัน",
                     jn(*h),
                     diffs[p].value,
                     jn(*w),
@@ -1998,7 +2049,7 @@ async fn points(core: &Core, offset: i64, pick: &Pick) -> R<Value> {
         if pool <= 0.0 {
             continue;
         }
-        let mut members: Vec<&str> = if from_notion && sprint_prop.is_some() {
+        let mut members: Vec<&'a str> = if from_notion && sprint_prop.is_some() {
             d.board.tasks.iter().filter(|t| counts(t, n)).map(|t| t.id.as_str()).collect()
         } else {
             acc.keys().filter(|(s, _)| *s == n).map(|(_, p)| *p).collect()
@@ -2033,6 +2084,95 @@ async fn points(core: &Core, offset: i64, pick: &Pick) -> R<Value> {
         }
         caps.get_mut(&n).unwrap().unassigned = 0.0;
     }
+    Score { acc, caps, diffs }
+}
+
+/// The days of one sprint with the hours its points stand for: 2 points = 8 h (docs/POINTS.md,
+/// section 8). Returns only the days that change: hours typed by hand, days off, Break Down days
+/// and days ahead stay as they are.
+fn follow_points(d: &Days, list: &[TsDay], score: &Score, sprint: i64, cfg: &PointsConfig) -> Vec<TsDay> {
+    let today = crate::local_today();
+    let mut needs: BTreeMap<&str, f64> = score
+        .acc
+        .iter()
+        .filter(|((n, _), _)| *n == sprint)
+        .map(|((_, p), a)| (*p, a.points * DAY_HOURS / cfg.day_points))
+        .collect();
+    let mut open: Vec<(&TsDay, Option<(String, f64)>)> = vec![];
+    let mut slots: Vec<Slot> = vec![];
+    for day in list.iter().filter(|x| x.date <= today && x.overridden) {
+        for r in &day.records {
+            if let Some(h) = r.page_id.as_deref().and_then(|p| needs.get_mut(p)) {
+                *h = (*h - r.man_hour).max(0.0);
+            }
+        }
+    }
+    for day in list.iter().filter(|x| x.date <= today && !x.overridden) {
+        let normal = match day.kind {
+            "work" | "empty" => DEFAULT_RULES.day_hours,
+            "half" => DEFAULT_RULES.half_day_hours,
+            "ot" => 0.0,
+            _ => continue,
+        };
+        // Overtime reported on a task stays on that task.
+        let named = d.notion.ot.get(&day.date).and_then(|o| o.page_id.clone()).filter(|_| day.ot_hours > 0.0);
+        let hours = normal + if named.is_none() { day.ot_hours } else { 0.0 };
+        if let Some(h) = named.as_deref().and_then(|p| needs.get_mut(p)) {
+            *h = (*h - day.ot_hours).max(0.0);
+        }
+        if hours <= 0.0 {
+            continue;
+        }
+        let activity = day.records.iter().filter_map(|r| Some((r.page_id.clone()?, r.man_hour))).collect();
+        slots.push(Slot { hours, activity });
+        open.push((day, named.map(|p| (p, day.ot_hours))));
+    }
+    let needs: Vec<(String, f64)> = needs.into_iter().map(|(p, h)| (p.to_string(), h)).collect();
+    let info: HashMap<String, TaskInfo> = needs
+        .iter()
+        .map(|n| &n.0)
+        .chain(open.iter().filter_map(|o| o.1.as_ref().map(|x| &x.0)))
+        .filter_map(|p| Some((p.clone(), d.tasks.get(p)?.clone())))
+        .collect();
+    let filled = fill_days(&needs, &slots);
+    open.into_iter()
+        .zip(filled)
+        .map(|((day, ot), mut parts)| {
+            parts.extend(ot);
+            with_hours(day, &parts, &info)
+        })
+        .collect()
+}
+
+async fn points(core: &Core, offset: i64, pick: &Pick) -> R<Value> {
+    let (cfg, from_notion) = sprint_config(core).await?;
+    let today = crate::local_today();
+    let cur = sprint_of(&today, &cfg);
+    let target = sprint_of(&add_days(&cur.start, offset * cfg.sprint_days), &cfg);
+    let first = sprint_of(&add_days(&target.start, -4 * cfg.sprint_days), &cfg);
+    let mut d = days(core, &first.start, &target.end, pick).await?;
+    first_day_is_break_down(&mut d.days, &cfg);
+    let marks = d.counts(&first.start, &target.end);
+    let score = score(&d, &d.days, &marks, &cfg, from_notion);
+    // The hours each task has on the timesheet: they follow from the points.
+    let in_target = |x: &&TsDay| x.date >= target.start && x.date <= target.end;
+    let mut sheet: Vec<TsDay> = d.days.iter().filter(in_target).cloned().collect();
+    for day in follow_points(&d, &sheet, &score, target.number, &cfg) {
+        if let Some(x) = sheet.iter_mut().find(|x| x.date == day.date) {
+            *x = day;
+        }
+    }
+    let mut on_sheet: HashMap<&str, (f64, usize)> = HashMap::new();
+    for r in sheet.iter().filter(|x| x.date <= today).flat_map(|x| &x.records).filter(|r| r.man_hour > 0.0) {
+        if let Some(p) = r.page_id.as_deref() {
+            let e = on_sheet.entry(p).or_default();
+            e.0 += r.man_hour;
+            e.1 += 1;
+        }
+    }
+    let Score { acc, caps, diffs } = score;
+    let by_id: HashMap<&str, &Task> = d.board.tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+    let diff_meta = difficulty_meta(&d.board);
     let cap_json = |n: i64| {
         let c = caps.get(&n);
         let f = |g: fn(&Cap) -> f64| num(c.map(g).unwrap_or(0.0));
@@ -2079,8 +2219,8 @@ async fn points(core: &Core, offset: i64, pick: &Pick) -> R<Value> {
                 "taskId": d.tasks.get(&t.id).map(|i| i.task_id.clone()).unwrap_or_default(),
                 "title": t.title,
                 "sprint": target.number,
-                "hours": num(a.hours),
-                "days": a.days,
+                "hours": num(on_sheet.get(p).map_or(0.0, |x| x.0)),
+                "days": on_sheet.get(p).map_or(0, |x| x.1),
                 "difficulty": diffs[p],
                 "points": num(a.points),
                 "why": a.why,

@@ -17,16 +17,16 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::api::Keyboard;
-use super::text::{commands, parse_command, redact_secrets, relative_time, split_message, TG_MAX_TEXT};
+use super::text::{closest, commands, parse_command, redact_secrets, relative_time, split_message, TG_MAX_TEXT};
 use super::ask::{self, Card, Step};
 use super::rich::{render, Rich};
 use super::sessions::{self, Chosen, Go};
+use super::tasks::{self, TaskStep};
 use super::Outcome;
 use crate::api::model::{js_len, js_take};
 use crate::claude::chat::INPUT_STRING;
 use crate::dates;
 use crate::i18n;
-use crate::notion::types::{prop_text, PropValue, PropertyMeta, Task, TaskMapping};
 use crate::{Body, Core, Request, Response};
 
 /// How long after a failed try an approval is sent again.
@@ -57,6 +57,9 @@ pub(crate) enum Callback {
     Stop { run_id: String },
     /// The mode menu; with a name: choose that mode.
     Mode(Option<&'static str>),
+    Task(TaskStep),
+    /// One repo; none: the list of them.
+    Repo(Option<i64>),
 }
 
 impl Callback {
@@ -182,7 +185,7 @@ pub(crate) fn js_string(v: Option<&Value>) -> String {
 }
 
 /// A number as JS prints it (168, 167.5).
-fn js_num(v: &Value) -> String {
+pub(super) fn js_num(v: &Value) -> String {
     match v.as_f64() {
         Some(f) if f.fract() == 0.0 && f.abs() < 1e15 => format!("{}", f as i64),
         Some(f) => format!("{f}"),
@@ -191,16 +194,16 @@ fn js_num(v: &Value) -> String {
 }
 
 /// The core's own router (boxed: the bot runs inside requests the router also serves).
-fn internal<'a>(core: &'a Arc<Core>, method: &str, path: &str, body: Body) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>> {
+pub(super) fn internal<'a>(core: &'a Arc<Core>, method: &str, path: &str, body: Body) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>> {
     let req = Request { method: method.into(), path: path.into(), body };
     Box::pin(async move { core.handle(req).await })
 }
 
-async fn get(core: &Arc<Core>, path: &str) -> Result<Value, String> {
+pub(super) async fn get(core: &Arc<Core>, path: &str) -> Result<Value, String> {
     unwrap(internal(core, "GET", path, Body::None).await)
 }
 
-fn unwrap(r: Response) -> Result<Value, String> {
+pub(super) fn unwrap(r: Response) -> Result<Value, String> {
     let status = r.status;
     let v = r.into_value();
     if (200..300).contains(&status) {
@@ -242,7 +245,7 @@ pub async fn reply(core: &Arc<Core>, chat: i64, text: &str, kb: Option<&Keyboard
     Ok(id)
 }
 
-async fn fail(core: &Arc<Core>, chat: i64, text: &str) -> Result<Outcome, String> {
+pub(super) async fn fail(core: &Arc<Core>, chat: i64, text: &str) -> Result<Outcome, String> {
     reply(core, chat, text, None).await?;
     Ok(Outcome::error(js_take(text, 200)))
 }
@@ -269,10 +272,8 @@ pub async fn handle(core: &Arc<Core>, m: &Incoming) -> Result<Outcome, String> {
         }
         return prompt(core, m.chat_id, text).await;
     };
-    let first = c.args.first().cloned().unwrap_or_default();
-    let after_first = || c.rest.get(first.len()..).unwrap_or("").trim().to_string();
     match c.cmd.as_str() {
-        "/start" | "/help" => {
+        "/help" => {
             let mut lines = vec![i18n::t("DevHub commands", "คำสั่งของ DevHub").to_string()];
             for (cmd, args, desc) in commands() {
                 lines.push(format!("{cmd}{} — {desc}", if args.is_empty() { String::new() } else { format!(" {args}") }));
@@ -284,72 +285,29 @@ pub async fn handle(core: &Arc<Core>, m: &Incoming) -> Result<Outcome, String> {
             Ok(Outcome::ok("help"))
         }
         "/today" => today(core, m.chat_id).await,
-        "/tasks" => tasks(core, m.chat_id).await,
-        "/task" => set_task(core, m.chat_id, &c.args).await,
+        "/tasks" => tasks::show(core, m.chat_id).await,
+        "/task" => tasks::command(core, m.chat_id, &c.args).await,
         "/hours" => hours(core, m.chat_id).await,
-        "/git" => git(core, m.chat_id, &c.rest).await,
-        "/claude" => claude(core, m.chat_id, &first, &after_first()).await,
+        "/git" => tasks::git(core, m.chat_id, &c.rest).await,
+        "/claude" => claude(core, m.chat_id, &c.rest).await,
         "/sessions" => sessions::show(core, m.chat_id, Go::Recent).await,
         "/new" => sessions::new(core, m.chat_id).await,
-        "/mode" => mode(core, m.chat_id, &first).await,
+        "/leave" => sessions::leave_now(core, m.chat_id).await,
+        "/mode" => mode(core, m.chat_id, &c.rest).await,
         "/stop" => stop(core, m.chat_id).await,
         other => {
-            reply(core, m.chat_id, &crate::tr!("Unknown command {other} · type /help", "ไม่รู้จักคำสั่ง {other} · พิมพ์ /help"), None).await?;
+            let text = match closest(other) {
+                // Telegram makes a command in a message tappable.
+                Some(c) => crate::tr!("Unknown command {other} · did you mean {c} ?\nAll commands: /help", "ไม่รู้จักคำสั่ง {other} · หมายถึง {c} หรือเปล่า?\nดูคำสั่งทั้งหมด: /help"),
+                None => crate::tr!("Unknown command {other} · type /help", "ไม่รู้จักคำสั่ง {other} · พิมพ์ /help"),
+            };
+            reply(core, m.chat_id, &text, None).await?;
             Ok(Outcome::error(i18n::t("unknown command", "ไม่รู้จักคำสั่ง")))
         }
     }
 }
 
 // --- tasks / calendar / hours --------------------------------------------------------------
-
-struct Board {
-    mapping: Option<TaskMapping>,
-    schema: Vec<PropertyMeta>,
-    tasks: Vec<Task>,
-}
-
-async fn board(core: &Arc<Core>) -> Result<Board, String> {
-    let b = core.notion.typed_board(core).await.map_err(|e| e.1)?;
-    Ok(match b {
-        Some(b) => Board { mapping: Some(b.mapping), schema: b.schema, tasks: b.tasks },
-        None => Board { mapping: None, schema: vec![], tasks: vec![] },
-    })
-}
-
-fn option_id(v: Option<&PropValue>) -> Option<String> {
-    match v? {
-        PropValue::Status { option } | PropValue::Select { option } => option.as_ref().map(|o| o.id.clone()),
-        _ => None,
-    }
-}
-
-fn active_tasks(b: &Board) -> Vec<&Task> {
-    static GROUP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)in progress").unwrap());
-    static NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)progress|doing|review").unwrap());
-    let Some(status) = b.mapping.as_ref().and_then(|m| m.tasks.status.clone()) else {
-        return vec![];
-    };
-    let meta = b.schema.iter().find(|p| p.id == status);
-    let ids: HashSet<String> = match meta.and_then(|m| m.groups.as_ref()?.iter().find(|g| GROUP.is_match(&g.name))) {
-        Some(g) => g.option_ids.iter().cloned().collect(),
-        None => meta
-            .and_then(|m| m.options.as_ref())
-            .map(|o| o.iter().filter(|o| NAME.is_match(&o.name)).map(|o| o.id.clone()).collect())
-            .unwrap_or_default(),
-    };
-    b.tasks.iter().filter(|t| option_id(t.props.get(&status)).is_some_and(|id| ids.contains(&id))).collect()
-}
-
-fn task_line(t: &Task, m: &TaskMapping) -> String {
-    let id = m.tasks.task_id.as_ref().map(|k| prop_text(t.props.get(k))).unwrap_or_default();
-    let st = m.tasks.status.as_ref().map(|k| prop_text(t.props.get(k))).unwrap_or_default();
-    format!(
-        "• {}{}{}",
-        if id.is_empty() { String::new() } else { format!("{id} ") },
-        t.title,
-        if st.is_empty() { String::new() } else { format!(" ({st})") }
-    )
-}
 
 async fn today(core: &Arc<Core>, chat: i64) -> Result<Outcome, String> {
     let mut lines: Vec<String> = vec![];
@@ -381,82 +339,21 @@ async fn today(core: &Arc<Core>, chat: i64) -> Result<Outcome, String> {
     } else {
         lines.push(i18n::t("📅 Google Calendar is not connected", "📅 ยังไม่ได้เชื่อม Google Calendar").into());
     }
-    let b = board(core).await?;
-    if let Some(m) = &b.mapping {
-        let act = active_tasks(&b);
+    let b = tasks::board(core).await?;
+    if b.mapping.is_some() {
+        let act = b.active();
         lines.push(String::new());
         lines.push(crate::tr!("🗂 Tasks in progress: {}", "🗂 งานที่กำลังทำ {} งาน", act.len()));
-        lines.extend(act.iter().take(10).map(|t| task_line(t, m)));
+        lines.extend(act.iter().take(10).map(|t| b.line(t)));
+        if act.len() > 10 {
+            lines.push(crate::tr!("… {} more · /tasks", "… อีก {} งาน · /tasks", act.len() - 10));
+        }
     } else {
         lines.push(String::new());
         lines.push(i18n::t("🗂 Notion is not connected", "🗂 ยังไม่ได้เชื่อม Notion").into());
     }
     reply(core, chat, &lines.join("\n"), None).await?;
     Ok(Outcome::ok("today"))
-}
-
-async fn tasks(core: &Arc<Core>, chat: i64) -> Result<Outcome, String> {
-    let b = board(core).await?;
-    let Some(m) = &b.mapping else {
-        return fail(core, chat, i18n::t("Notion is not connected / no task database chosen", "ยังไม่ได้เชื่อม Notion / เลือก database ของงาน")).await;
-    };
-    let act = active_tasks(&b);
-    let mut lines = vec![crate::tr!("🗂 Tasks in progress: {}", "🗂 งานที่กำลังทำ {} งาน", act.len())];
-    lines.extend(act.iter().map(|t| task_line(t, m)));
-    let text = lines.join("\n")
-        + i18n::t(
-            "\n\nChange status: /task <ID> <status>, e.g. /task DEV-142 done",
-            "\n\nเปลี่ยนสถานะ: /task <ID> <สถานะ> เช่น /task DEV-142 done",
-        );
-    reply(core, chat, &text, None).await?;
-    Ok(Outcome::ok(crate::tr!("{} tasks", "{} งาน", act.len())))
-}
-
-fn status_option<'a>(meta: &'a PropertyMeta, word: &str) -> Option<&'a crate::notion::types::NotionOption> {
-    let w = word.trim().to_lowercase();
-    let opts = meta.options.as_deref().unwrap_or_default();
-    if let Some(o) = opts.iter().find(|o| o.name.to_lowercase() == w) {
-        return Some(o);
-    }
-    let alias: [(&str, &str); 4] = [
-        (r"^(done|เสร็จ|complete[d]?)$", r"(?i)done|complete|เสร็จ"),
-        (r"^(doing|progress|in ?progress|กำลังทำ)$", r"(?i)progress|doing|กำลัง"),
-        (r"^(todo|to ?do|not ?started|backlog)$", r"(?i)not started|to ?do|backlog|ยังไม่"),
-        (r"^(review|รีวิว)$", r"(?i)review|รีวิว"),
-    ];
-    for (k, re) in alias {
-        if Regex::new(k).unwrap().is_match(&w) {
-            let re = Regex::new(re).unwrap();
-            return opts.iter().find(|o| re.is_match(&o.name));
-        }
-    }
-    opts.iter().find(|o| o.name.to_lowercase().contains(&w))
-}
-
-async fn set_task(core: &Arc<Core>, chat: i64, args: &[String]) -> Result<Outcome, String> {
-    let (Some(id), true) = (args.first(), args.len() > 1) else {
-        return fail(core, chat, i18n::t("Usage: /task DEV-142 done", "ใช้แบบนี้: /task DEV-142 done")).await;
-    };
-    let words = args[1..].join(" ");
-    let b = board(core).await?;
-    let Some((status, id_prop)) = b.mapping.as_ref().and_then(|m| Some((m.tasks.status.clone()?, m.tasks.task_id.clone()?))) else {
-        return fail(core, chat, i18n::t("Set the status / task ID properties on the Tasks page first", "ยังไม่ได้ตั้งค่า property สถานะ / รหัสงาน ในหน้า Tasks")).await;
-    };
-    let Some(t) = b.tasks.iter().find(|x| prop_text(x.props.get(&id_prop)).to_uppercase() == id.to_uppercase()) else {
-        return fail(core, chat, &crate::tr!("Task {id} not found", "ไม่พบงาน {id}")).await;
-    };
-    let Some(meta) = b.schema.iter().find(|p| p.id == status) else {
-        return fail(core, chat, i18n::t("Status property not found", "ไม่พบ property สถานะ")).await;
-    };
-    let Some(opt) = status_option(meta, &words) else {
-        let names: Vec<&str> = meta.options.as_deref().unwrap_or_default().iter().map(|o| o.name.as_str()).collect();
-        return fail(core, chat, &crate::tr!("Unknown status \"{words}\" · available: {}", "ไม่รู้จักสถานะ \"{words}\" · ที่มี: {}", names.join(", "))).await;
-    };
-    let kind = if meta.kind == "select" { "select" } else { "status" };
-    let body = json!({ "propId": meta.id, "value": { "type": kind, "option": opt } });
-    unwrap(internal(core, "PATCH", &format!("/tasks/pages/{}", t.id), Body::Json(body)).await)?;
-    reply(core, chat, &format!("✅ {} {} → {}", id.to_uppercase(), t.title, opt.name), None).await?;
-    Ok(Outcome::ok(format!("{id} → {}", opt.name)))
 }
 
 async fn hours(core: &Arc<Core>, chat: i64) -> Result<Outcome, String> {
@@ -498,83 +395,45 @@ async fn hours(core: &Arc<Core>, chat: i64) -> Result<Outcome, String> {
     Ok(Outcome::ok(crate::tr!("{} h · {} pt", "{} ชม. · {} pt", js_num(&s["totalHours"]), js_num(&pts["total"]))))
 }
 
-async fn git(core: &Arc<Core>, chat: i64, name: &str) -> Result<Outcome, String> {
-    let repos = get(core, "/repos").await?.as_array().cloned().unwrap_or_default();
-    if repos.is_empty() {
-        return fail(core, chat, i18n::t("No repos yet: add one on the Git Viewer page", "ยังไม่ได้เพิ่ม repo ในหน้า Git Viewer")).await;
-    }
-    let q = name.trim().to_lowercase();
-    let rname = |r: &Value| r["name"].as_str().unwrap_or("").to_lowercase();
-    let repo = if q.is_empty() {
-        None
-    } else {
-        repos.iter().find(|r| rname(r) == q).or_else(|| repos.iter().find(|r| rname(r).contains(&q)))
-    };
-    let Some(repo) = repo else {
-        let list: Vec<String> = repos.iter().map(|r| format!("• {}", r["name"].as_str().unwrap_or(""))).collect();
-        let head = if q.is_empty() { String::new() } else { crate::tr!("Repo \"{name}\" not found\n", "ไม่พบ repo \"{name}\"\n") };
-        reply(core, chat, &crate::tr!("{head}Repos:\n{}\nUsage: /git <repo>", "{head}repo ที่มี:\n{}\nใช้: /git <repo>", list.join("\n")), None).await?;
-        return Ok(Outcome { result: if q.is_empty() { "ok" } else { "error" }, detail: "list repos".into() });
-    };
-    let refs = get(core, &format!("/repos/{}/refs", js_num(&repo["id"]))).await?;
-    let cur = refs["refs"].as_array().and_then(|a| a.iter().find(|r| r["kind"] == "head" && r["current"] == json!(true))).cloned();
-    let dir = std::path::PathBuf::from(repo["path"].as_str().unwrap_or(""));
-    let last = crate::git::exec::run(&dir, &["log", "-1", "--format=%h %s (%cr)"]).await.unwrap_or_default();
-    let dirty = crate::git::exec::run(&dir, &["status", "--porcelain"]).await.unwrap_or_default().lines().filter(|l| !l.is_empty()).count();
-    let upstream = cur.as_ref().and_then(|c| c["upstream"].as_str().filter(|s| !s.is_empty()).map(str::to_string));
-    let mut lines = vec![
-        format!("📦 {}", repo["name"].as_str().unwrap_or("")),
-        format!(
-            "branch: {}{}",
-            refs["headBranch"].as_str().unwrap_or("(detached)"),
-            upstream.map(|u| format!(" → {u}")).unwrap_or_else(|| i18n::t(" (not pushed)", " (ยังไม่ push)").into())
-        ),
-    ];
-    if let Some(c) = &cur {
-        let (a, b) = (c["ahead"].as_i64().unwrap_or(0), c["behind"].as_i64().unwrap_or(0));
-        if a != 0 || b != 0 {
-            lines.push(format!("↑ {a} · ↓ {b}"));
-        }
-    }
-    let last = last.trim();
-    lines.push(crate::tr!("Latest: {}", "ล่าสุด: {}", if last.is_empty() { "—" } else { last }));
-    lines.push(crate::tr!("Uncommitted files: {dirty}", "ไฟล์ที่ยังไม่ commit: {dirty}"));
-    reply(core, chat, &lines.join("\n"), None).await?;
-    Ok(Outcome::ok(repo["name"].as_str().unwrap_or("").to_string()))
-}
-
 // --- Claude ----------------------------------------------------------------------------------
 
-fn find_project(core: &Core, name: &str) -> (Vec<crate::claude::Project>, Option<crate::claude::Project>) {
-    let list = crate::claude::Claude::projects(core).unwrap_or_default();
-    let q = name.to_lowercase();
-    let p = list
-        .iter()
-        .find(|p| p.name.to_lowercase() == q)
-        .or_else(|| list.iter().find(|p| p.name.to_lowercase().contains(&q)))
-        .cloned();
-    (list, p)
+/// The project a line starts with, and the rest of the line. A whole name wins ("acme web fix"
+/// is "Acme Web"), else the first word when only one name has a word that starts with it: work
+/// must never start in the wrong project.
+fn split_project(list: &[crate::claude::Project], line: &str) -> Option<(i64, String)> {
+    let whole = |p: &&crate::claude::Project| {
+        let head: String = line.chars().take(p.name.chars().count()).collect();
+        head.to_lowercase() == p.name.to_lowercase() && line[head.len()..].chars().next().is_none_or(char::is_whitespace)
+    };
+    if let Some(p) = list.iter().filter(whole).max_by_key(|p| p.name.len()) {
+        let n: usize = line.chars().take(p.name.chars().count()).map(char::len_utf8).sum();
+        return Some((p.id, line[n..].trim().to_string()));
+    }
+    let first = line.split_whitespace().next()?;
+    let q = first.to_lowercase();
+    let fits = |name: String| name.starts_with(&q) || name.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(&q));
+    let mut hits = list.iter().filter(|p| fits(p.name.to_lowercase()));
+    let one = hits.next().filter(|_| hits.next().is_none())?;
+    Some((one.id, line.get(first.len()..).unwrap_or("").trim().to_string()))
 }
 
 /// `/claude <project> <prompt>`: a new session in one line. Without a prompt it is only chosen,
-/// without a project the menu comes.
-async fn claude(core: &Arc<Core>, chat: i64, project: &str, text: &str) -> Result<Outcome, String> {
-    if project.is_empty() {
+/// without a project the menu comes, and when the project is not clear a tap says which one.
+async fn claude(core: &Arc<Core>, chat: i64, line: &str) -> Result<Outcome, String> {
+    if line.is_empty() {
         return sessions::show(core, chat, Go::Recent).await;
     }
-    let (list, p) = find_project(core, project);
-    let Some(p) = p else {
-        let names: Vec<&str> = list.iter().map(|x| x.name.as_str()).collect();
-        let names = if names.is_empty() { i18n::t("(none yet · add one on the Claude page)", "(ยังไม่มี · เพิ่มในหน้า Claude)").to_string() } else { names.join(", ") };
-        return fail(core, chat, &crate::tr!("Project \"{project}\" not found\nProjects: {names}", "ไม่พบโปรเจกต์ \"{project}\"\nโปรเจกต์: {names}")).await;
+    let list = crate::claude::Claude::projects(core).unwrap_or_default();
+    let Some((project_id, text)) = split_project(&list, line) else {
+        return sessions::which_project(core, chat, line).await;
     };
-    let new = Chosen { project_id: p.id, session_id: None, title: String::new() };
+    let new = Chosen { project_id, session_id: None, title: String::new() };
     if text.is_empty() {
         return sessions::pick(core, chat, None, new).await;
     }
     core.telegram.bot.lock().unwrap().run.remove(&chat);
     core.telegram.update(core, |s| s.chosen = Some(new));
-    prompt(core, chat, text).await
+    prompt(core, chat, &text).await
 }
 
 /// A plain message: the answer to an open question, else the next prompt of the chosen session.
@@ -747,15 +606,19 @@ fn mode_screen(core: &Core) -> (String, Keyboard) {
 
 /// `/mode`: the choices as buttons. `/mode auto`: at once.
 async fn mode(core: &Arc<Core>, chat: i64, name: &str) -> Result<Outcome, String> {
-    let chosen = MODES.into_iter().find(|m| m.eq_ignore_ascii_case(name));
-    if chosen.is_none() && !name.is_empty() {
-        return fail(core, chat, &crate::tr!("There is no mode \"{name}\". Choose one of: {}", "ไม่มี mode \"{name}\" เลือกได้: {}", MODES.join(", "))).await;
-    }
+    let chosen = MODES.into_iter().find(|m| m.eq_ignore_ascii_case(name) || mode_name(m).to_lowercase() == name.to_lowercase());
     if let Some(m) = chosen {
         set_mode(core, chat, m).await?;
     }
-    let (text, kb) = mode_screen(core);
-    core.telegram.send(chat, &text, Some(&kb)).await?;
+    let (mut text, kb) = mode_screen(core);
+    let unknown = chosen.is_none() && !name.is_empty();
+    if unknown {
+        text = format!("{}\n\n{text}", crate::tr!("There is no mode \"{}\". Tap one:", "ไม่มี mode \"{}\" แตะเลือกได้เลย:", js_take(name, 40)));
+    }
+    reply(core, chat, &text, Some(&kb)).await?;
+    if unknown {
+        return Ok(Outcome::error(i18n::t("no such mode", "ไม่มี mode นี้")));
+    }
     Ok(Outcome::ok(format!("mode {}", current_mode(core))))
 }
 
@@ -811,7 +674,7 @@ pub async fn handle_callback(core: &Arc<Core>, chat: i64, mid: i64, data: &str) 
         found
     };
     let Some(cb) = entry else {
-        let _ = t.edit(chat, mid, i18n::t("This button has expired", "ปุ่มนี้หมดอายุแล้ว"), None).await;
+        let _ = t.edit(chat, mid, i18n::t("This button has expired · open a new one with /sessions, /tasks or /help", "ปุ่มนี้หมดอายุแล้ว · เปิดใหม่ได้ด้วย /sessions, /tasks หรือ /help"), None).await;
         return (i18n::t("Expired", "หมดอายุแล้ว").into(), Outcome::error(i18n::t("button expired", "ปุ่มหมดอายุ")));
     };
     match cb {
@@ -822,6 +685,20 @@ pub async fn handle_callback(core: &Arc<Core>, chat: i64, mid: i64, data: &str) 
                 (String::new(), Outcome::error(e))
             }
         },
+        Callback::Task(_) | Callback::Repo(_) => {
+            let done = match cb {
+                Callback::Task(step) => tasks::tap(core, chat, mid, step).await,
+                Callback::Repo(id) => tasks::repo_tap(core, chat, mid, id).await,
+                _ => unreachable!(),
+            };
+            match done {
+                Ok(o) => (String::new(), o),
+                Err(e) => {
+                    let _ = reply(core, chat, &format!("❌ {e}"), None).await;
+                    (String::new(), Outcome::error(redact_secrets(&e)))
+                }
+            }
+        }
         Callback::Ask { run_id, approval_id, step } => ask::tap(core, chat, mid, &run_id, &approval_id, step).await,
         Callback::Mode(to) => {
             if let Some(m) = to {

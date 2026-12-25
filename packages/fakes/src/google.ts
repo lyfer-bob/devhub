@@ -27,14 +27,17 @@ export interface FakeGoogle {
   revoked: string[];
 }
 
+/** The day the events are seeded around (tests may pin it). */
+let base = () => new Date();
+
 function at(dayOffset: number, h: number, m = 0): string {
-  const d = new Date();
+  const d = base();
   d.setDate(d.getDate() + dayOffset);
   d.setHours(h, m, 0, 0);
   return d.toISOString();
 }
 function dateOnly(dayOffset: number): string {
-  const d = new Date();
+  const d = base();
   d.setDate(d.getDate() + dayOffset);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
@@ -48,7 +51,7 @@ export function seedEvents(): J[] {
       responseStatus: i % 3 === 2 ? 'tentative' : 'accepted',
     }));
   // Always ~40 minutes ahead, so "next meeting" exists whatever time the tests run.
-  const soon = new Date(Math.ceil((Date.now() + 40 * 60_000) / 300_000) * 300_000);
+  const soon = new Date(Math.ceil((base().getTime() + 40 * 60_000) / 300_000) * 300_000);
   return [
     {
       id: 'ev-soon',
@@ -123,7 +126,9 @@ export function seedEvents(): J[] {
   ];
 }
 
-export function createFakeGoogle(): FakeGoogle {
+export function createFakeGoogle(opts: { today?: Date } = {}): FakeGoogle {
+  const { today } = opts;
+  if (today) base = () => new Date(today);
   const calls: string[] = [];
   const revoked: string[] = [];
   const events = new Map<string, J>(seedEvents().map((e) => [e.id, e]));

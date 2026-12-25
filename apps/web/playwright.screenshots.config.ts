@@ -8,6 +8,14 @@ import { E2E_TOKEN } from './playwright.config';
 const SERVER = 4419;
 const WEB = 5275;
 
+/** Today, on a weekend the Friday before: a Saturday has an empty timesheet to show. */
+export const SCREENSHOT_DAY = (() => {
+  const d = new Date();
+  d.setDate(d.getDate() - ({ 6: 1, 0: 2 }[d.getDay()] ?? 0));
+  const two = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
+})();
+
 export default defineConfig({
   testDir: './e2e',
   testMatch: 'screenshots.spec.ts',
@@ -37,6 +45,7 @@ export default defineConfig({
       DEVHUB_VITE_CACHE: 'node_modules/.vite-screens',
       DEVHUB_CLAUDE_FAKE: '1',
       DEVHUB_FAKES: '1',
+      DEVHUB_TODAY: SCREENSHOT_DAY,
     },
   },
 });

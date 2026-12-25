@@ -159,7 +159,7 @@ async fn answers_commands() {
     t.say("/nope").await;
     t.last_to("unknown", |m| text(m).contains("Unknown command")).await;
     t.say("/task").await;
-    t.last_to("task usage", |m| text(m).starts_with("Usage: /task")).await;
+    t.last_to("task without Notion", |m| text(m).starts_with("Notion is not connected")).await;
     t.say("/git").await;
     t.last_to("git", |m| text(m).contains("No repos yet")).await;
     t.say("/today").await;
@@ -193,7 +193,7 @@ async fn runs_claude_asks_twice_for_a_dangerous_command_and_reports_the_answer()
         .await;
     // An old button cannot be replayed.
     t.tap(&button(&ask, 0, 0), mid).await;
-    t.last_to("expired", |m| text(m) == "This button has expired").await;
+    t.last_to("expired", |m| text(m).starts_with("This button has expired")).await;
     t.tap(&button(&again, 0, 0), mid).await;
     t.last_to("allowed", |m| m["method"] == "editMessageText" && text(m).starts_with("✅ Allow")).await;
     t.last_to("final answer", |m| text(m).starts_with("✅ Done")).await;
@@ -209,7 +209,7 @@ async fn runs_claude_asks_twice_for_a_dangerous_command_and_reports_the_answer()
     t.say("/stop").await;
     t.last_to("stop", |m| text(m).contains("No Claude run followed here is working")).await;
     t.say("/claude nope do it").await;
-    t.last_to("unknown project", |m| text(m).contains("Project \"nope\" not found")).await;
+    t.last_to("unknown project", |m| text(m).starts_with("Which project is this message for?")).await;
     t.core.claude.shutdown().await;
 }
 
@@ -577,7 +577,7 @@ async fn type_first_choose_with_a_tap_then_just_keep_typing() {
     let menu = t.last_to("where", |m| text(m).starts_with("Where should this message go?")).await;
     assert!(t.runs().is_empty(), "nothing runs before the choice");
     t.press(&menu, "New session").await;
-    let projects = t.last_to("projects", |m| text(m).contains("in which project?")).await;
+    let projects = t.last_to("projects", |m| text(m).starts_with("Which project is this message for?")).await;
     find(&projects, &one);
     t.press(&projects, &two).await;
     t.done(1).await;
@@ -606,7 +606,7 @@ async fn type_first_choose_with_a_tap_then_just_keep_typing() {
     assert_eq!(t.runs().len(), 1);
     // The old menu does nothing any more, and says so.
     t.press(&menu, "New session").await;
-    t.last_to("expired", |m| text(m) == "This button has expired").await;
+    t.last_to("expired", |m| text(m).starts_with("This button has expired")).await;
 
     // /new and a tap: another session; then back to the first one from the list.
     t.say("/new").await;
@@ -630,6 +630,55 @@ async fn type_first_choose_with_a_tap_then_just_keep_typing() {
     // Unpaired: the next owner does not inherit the choice.
     call(&t.core, "DELETE", "/telegram/pairing", None).await;
     assert!(t.core.db.setting("telegram.state").unwrap().unwrap()["chosen"].is_null());
+    t.core.claude.shutdown().await;
+}
+
+/// Out again: the menu closes without a choice, and a chosen session can be left.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_can_be_left_and_the_menu_cancelled() {
+    let t = setup(true).await;
+    let (_d, name, _) = t.project().await;
+    let chosen = || t.core.db.setting("telegram.state").unwrap().unwrap()["chosen"].clone();
+
+    // Nothing chosen yet: Cancel drops the message that waited.
+    t.say("never mind").await;
+    let menu = t.last_to("where", |m| text(m).starts_with("Where should this message go?")).await;
+    let first = menu["messageId"].clone();
+    assert!(!menu["keyboard"].to_string().contains("Leave"), "nothing to leave: {menu}");
+    t.press(&menu, "Cancel").await;
+    t.last_to("dropped", |m| text(m).contains("your message was not sent")).await;
+    t.say("/leave").await;
+    t.last_to("nothing", |m| text(m).starts_with("No session is chosen")).await;
+
+    // Cancel keeps the session that was chosen before.
+    t.say(&format!("/claude {name} first words")).await;
+    t.done(1).await;
+    t.say("/sessions").await;
+    let menu = t.last_to("list", |m| text(m).starts_with("💬 Choose")).await;
+    t.press(&menu, "Cancel").await;
+    t.last_to("kept", |m| text(m).contains("still talking to") && text(m).contains(&name)).await;
+    assert!(chosen()["sessionId"].is_string());
+
+    // Leave: the next message asks again, nothing runs before the pick.
+    t.say("/sessions").await;
+    let menu = t.last_to("list again", |m| text(m).starts_with("💬 Choose") && m["messageId"] != menu["messageId"]).await;
+    t.press(&menu, "Leave").await;
+    t.last_to("left", |m| text(m).starts_with("🚪 Left") && !text(m).contains("/stop")).await;
+    assert!(chosen().is_null());
+    t.say("where to now").await;
+    let ask = t.last_to("asked", |m| text(m).starts_with("Where should this message go?") && m["messageId"] != first).await;
+    t.press(&ask, "first words").await;
+    t.done(2).await;
+    assert_eq!(t.runs().len(), 1, "the same session goes on");
+
+    // Left while Claude works: the work goes on and its answer still comes.
+    t.say("slow pnpm test").await;
+    t.last_to("busy", |m| text(m).starts_with("⏳") && text(m).contains("🔧 Bash") && m["keyboard"].is_array()).await;
+    t.say("/leave").await;
+    t.last_to("left at work", |m| text(m).starts_with("🚪 Left") && text(m).contains("/stop")).await;
+    assert!(chosen().is_null());
+    t.say("/stop").await;
+    t.last_to("stopped", |m| text(m) == "⏹ Stopped 1 Claude run(s)").await;
     t.core.claude.shutdown().await;
 }
 
@@ -838,7 +887,7 @@ async fn button_texts_hold_no_secrets_and_the_menu_button_has_the_commands() {
     assert!(saved["chosen"]["title"].as_str().unwrap().contains("[hidden]"), "{saved}");
     let menu = t.fakes.control("telegram/commands", json!({})).await;
     let names: Vec<&str> = menu.as_array().unwrap().iter().map(|c| c["command"].as_str().unwrap()).collect();
-    assert_eq!(names[..4], ["sessions", "new", "mode", "stop"]);
+    assert_eq!(names[..5], ["sessions", "new", "leave", "mode", "stop"]);
     // An untrusted folder is refused from the phone too, and nothing starts there.
     let (dir, risky, _) = t.project().await;
     std::fs::write(dir.path().join(".mcp.json"), "{}").unwrap();
@@ -1015,4 +1064,156 @@ async fn a_long_answer_hides_secrets_wherever_it_is_cut() {
     t.last_to("hidden", |m| text(m).contains("[hidden]")).await;
     assert!(t.all_sent().await.iter().all(|m| !m.to_string().contains("hunter2")));
     t.core.claude.shutdown().await;
+}
+
+/// Notion with the user's own view filter, two repos and projects that share a word.
+async fn full(t: &T) -> tempfile::TempDir {
+    let token = t.fakes.control("notion/token", json!({})).await;
+    t.core.secrets.set("notion.token", token.as_str().unwrap()).unwrap();
+    let mapping = json!({ "tasks": { "dataSourceId": "11111111-1111-4111-8111-111111111111", "title": "title", "status": "p-status",
+        "assignee": "p-assignee", "due": "p-due", "project": "p-project", "difficulty": "p-diff", "taskId": "p-id" } });
+    assert_eq!(call(&t.core, "PUT", "/tasks/mapping", Some(mapping)).await.0, 200);
+    t.core.notion.sync(&t.core, true).await.unwrap();
+    let d = tempfile::tempdir().unwrap();
+    for n in ["Acme Api", "Acme Web", "shop"] {
+        let p = d.path().join(n);
+        std::fs::create_dir(&p).unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&p).status().unwrap().success());
+        let body = json!({ "path": dunce::canonicalize(&p).unwrap().to_string_lossy() });
+        assert_eq!(call(&t.core, "POST", "/repos", Some(body.clone())).await.0, 200);
+        assert_eq!(call(&t.core, "POST", "/claude/projects", Some(body)).await.0, 201);
+    }
+    d
+}
+
+async fn person_filter(t: &T, user: &str) {
+    let f = json!({ "on": true, "conds": [{ "kind": "person", "propId": "p-assignee", "userIds": [user] }] });
+    assert_eq!(call(&t.core, "PUT", "/tasks/filter", Some(f)).await.0, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_changes_its_status_with_two_taps() {
+    let t = setup(true).await;
+    let _d = full(&t).await;
+    person_filter(&t, "aaaaaaaa-0000-4000-8000-000000000001").await;
+    t.say("/tasks").await;
+    let list = t.last_to("list", |m| text(m).starts_with("🗂 Tasks in progress: 2")).await;
+    // The ones not in progress are a tap away.
+    t.press(&list, "All tasks (4)").await;
+    let all = t.last_to("all", |m| text(m).starts_with("📋 All tasks: 4 · page 1/1")).await;
+    t.press(&all, "Fix login redirect").await;
+    let todo = t.last_to("another task", |m| text(m).contains("Status: Not started")).await;
+    t.press(&todo, "Tasks in progress").await;
+    t.press(&list, "Refactor auth").await;
+    let open = t.last_to("statuses", |m| text(m).contains("Status: In progress")).await;
+    assert!(open["keyboard"].to_string().contains("✅ In progress"));
+    t.press(&open, "Done").await;
+    let done = t.last_to("changed", |m| m["method"] == "editMessageText" && text(m).starts_with("✅ DEV-") && text(m).ends_with("→ Done")).await;
+    t.press(&done, "Tasks in progress").await;
+    t.last_to("one left", |m| text(m).starts_with("🗂 Tasks in progress: 1")).await;
+
+    // Typed: the number alone is enough, a missing or unclear status comes as buttons.
+    let id = text(&done).split_whitespace().nth(1).unwrap().to_string();
+    let number = id.rsplit('-').next().unwrap();
+    t.say(&format!("/task {number} doing")).await;
+    t.last_to("typed", |m| text(m).ends_with("→ In progress")).await;
+    t.say(&format!("/task {} shipped", id.to_lowercase())).await;
+    t.last_to("unclear", |m| text(m).starts_with("Which status is \"shipped\"?") && m["keyboard"].to_string().contains("Review")).await;
+    t.say("/task DEV-9999 done").await;
+    t.last_to("not found", |m| text(m) == "Task DEV-9999 not found" && m["keyboard"].is_array()).await;
+
+    // Somebody else's tasks are not the user's: the filter of the Tasks page counts here too.
+    person_filter(&t, "aaaaaaaa-0000-4000-8000-000000000002").await;
+    t.say("/tasks").await;
+    t.last_to("none", |m| text(m) == "🗂 Tasks in progress: 0" && m["keyboard"].as_array().is_none_or(Vec::is_empty)).await;
+    t.say("/today").await;
+    t.last_to("none today", |m| text(m).contains("🗂 Tasks in progress: 0")).await;
+}
+
+/// The user's rule: nobody but the lead touches these, from the phone neither.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_of_the_lead_has_no_buttons() {
+    let t = setup(true).await;
+    let _d = full(&t).await;
+    t.say("/tasks").await;
+    let before = t.last_to("list", |m| text(m).starts_with("🗂 Tasks in progress: 2")).await;
+    t.core.db.put_setting(devhub_core::envfile::LOCKED_KEY, &json!(["REVIEW"])).unwrap();
+    t.say("/tasks").await;
+    let list = t.last_to("list again", |m| text(m).starts_with("🗂 Tasks in progress: 2") && m["messageId"] != before["messageId"]).await;
+    assert!(text(&list).contains("Add export to CSV (Review)"));
+    assert!(!list["keyboard"].to_string().contains("Add export"), "{list}");
+    // Its button from before the rule leads to the refusal, and no other task can be moved there.
+    t.press(&before, "Add export").await;
+    let no = t.last_to("refused", |m| text(m).contains("🔒") && text(m).contains("lead's")).await;
+    assert!(!no["keyboard"].to_string().contains("Done"));
+    t.press(&list, "Refactor auth").await;
+    let open = t.last_to("statuses", |m| text(m).contains("Change it to:")).await;
+    assert!(!open["keyboard"].to_string().contains("Review"));
+    let id = text(&open).split_whitespace().nth(1).unwrap().to_string();
+    t.say(&format!("/task {id} review")).await;
+    t.last_to("refused typed", |m| text(m).starts_with("❌") && text(m).contains("lead's")).await;
+    let calls = t.fakes.control("notion/calls", json!({})).await.to_string();
+    assert!(!calls.contains("PATCH"), "nothing was written: {calls}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repo_is_picked_with_a_tap() {
+    let t = setup(true).await;
+    let _d = full(&t).await;
+    t.say("/git").await;
+    let m = t.last_to("repos", |m| text(m) == "📦 Which repo?").await;
+    assert_eq!(m["keyboard"].as_array().unwrap().len(), 3);
+    t.press(&m, "Acme Web").await;
+    let one = t.last_to("status", |m| text(m).starts_with("📦 Acme Web\nbranch:")).await;
+    t.press(&one, "Repos").await;
+    t.last_to("back", |m| m["method"] == "editMessageText" && text(m) == "📦 Which repo?").await;
+    // A part of a name that two repos have is not guessed.
+    t.say("/git acme").await;
+    t.last_to("two", |m| text(m) == "📦 Which repo?" && m["keyboard"].as_array().is_some_and(|k| k.len() == 2)).await;
+    t.say("/repo SHOP").await;
+    t.last_to("shop", |m| text(m).starts_with("📦 shop\n")).await;
+    t.say("/git nope").await;
+    t.last_to("not found", |m| text(m).starts_with("Repo \"nope\" not found") && m["keyboard"].is_array()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_never_starts_in_a_guessed_project() {
+    let t = setup(true).await;
+    let _d = full(&t).await;
+    // The whole name, spaces and all.
+    t.say("/claude acme web fix the header").await;
+    t.last_to("answer", |m| text(m).starts_with("✅ Done · Acme Web · fix the header")).await;
+    // Two could be meant, or none: a tap says which, and the words wait for it.
+    for (i, line) in ["acme add a test", "hop over the failing test"].into_iter().enumerate() {
+        t.say(&format!("/claude {line}")).await;
+        let ask = t.last_to("which", |m| text(m).starts_with("Which project is this message for?") && text(m).contains(&format!("“{line}”"))).await;
+        assert_eq!(t.runs().len(), 1 + i, "nothing starts before the tap");
+        t.press(&ask, "shop").await;
+        t.done(2 + i).await;
+        t.last_to("there", |m| text(m).starts_with(&format!("✅ Done · shop · {line}"))).await;
+    }
+    t.core.claude.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mistyped_command_is_understood_or_gets_a_hint() {
+    let t = setup(true).await;
+    let _d = full(&t).await;
+    t.say("/session").await;
+    t.last_to("sessions", |m| text(m).starts_with("💬 Choose a Claude session")).await;
+    t.say("/sesions").await;
+    t.last_to("hint", |m| text(m).contains("did you mean /sessions ?")).await;
+    t.say("/abcdefgh").await;
+    t.last_to("no hint", |m| text(m) == "Unknown command /abcdefgh · type /help").await;
+    t.say("/mode fast").await;
+    let m = t.last_to("modes", |m| text(m).starts_with("There is no mode \"fast\"")).await;
+    t.press(&m, "Plan only").await;
+    t.last_to("plan", |m| text(m).contains("✅ Plan only")).await;
+    t.say("/mode ask first").await;
+    t.last_to("by its name", |m| text(m).contains("✅ Ask first")).await;
+    assert_eq!(t.core.db.setting("telegram.state").unwrap().unwrap()["mode"], "default");
+    // Still no way to a mode without questions.
+    t.say("/mode bypassPermissions").await;
+    t.last_to("never", |m| text(m).starts_with("There is no mode \"bypassPermissions\"")).await;
+    assert_eq!(t.core.db.setting("telegram.state").unwrap().unwrap()["mode"], "default");
 }

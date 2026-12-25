@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 import { makeFixtureRepo } from '../../../scripts/make-fixture-repo.mjs';
 import { E2E_TOKEN, sprintSinceLastWeek } from '../playwright.config';
+import { SCREENSHOT_DAY } from '../playwright.screenshots.config';
 
 test.skip(!process.env.DEVHUB_SCREENSHOTS, 'README screenshots run with `pnpm screenshots`');
 
@@ -54,6 +55,8 @@ test.afterAll(() => echo.close());
 
 /** Dark theme and English, before any page script runs. */
 test.beforeEach(async ({ context }) => {
+  // The same day and time as the fake services.
+  await context.clock.setFixedTime(new Date(`${SCREENSHOT_DAY}T13:20:00`));
   await context.addInitScript(() => {
     localStorage.setItem('devhub.theme', JSON.stringify({ state: { theme: 'dark' }, version: 0 }));
     if (!localStorage.getItem('devhub.lang'))
@@ -98,6 +101,12 @@ test.afterAll(async ({ browser }) => {
 });
 
 test('README screenshots', async ({ page, context, request }) => {
+  // The page is up before the core is.
+  await expect
+    .poll(async () => (await request.get('/api/dashboard/config', { headers })).status(), {
+      timeout: 60_000,
+    })
+    .toBe(200);
   await request.patch('/api/settings', {
     headers,
     data: { language: 'en' },

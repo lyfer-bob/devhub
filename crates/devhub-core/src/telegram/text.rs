@@ -12,15 +12,16 @@ use crate::i18n::t;
 pub const TG_MAX_TEXT: usize = 4096;
 
 /// The bot's commands: (command, arguments, description), in the current language.
-pub fn commands() -> [(&'static str, &'static str, &'static str); 11] {
+pub fn commands() -> [(&'static str, &'static str, &'static str); 12] {
     [
         ("/today", "", t("today's meetings + tasks in progress", "ประชุมวันนี้ + task ที่กำลังทำ")),
         ("/tasks", "", t("tasks in progress", "task ที่กำลังทำ")),
         ("/task", t("<ID> <status>", "<ID> <สถานะ>"), t("change a task's status in Notion", "เปลี่ยนสถานะ task ใน Notion")),
         ("/hours", "", t("this month's man-hours + sprint points", "man-hour เดือนนี้ + point ของ sprint")),
-        ("/git", "<repo>", t("current branch, latest commit, ahead/behind", "branch ปัจจุบัน, commit ล่าสุด, ahead/behind")),
+        ("/git", "", t("current branch, latest commit, ahead/behind", "branch ปัจจุบัน, commit ล่าสุด, ahead/behind")),
         ("/sessions", "", t("choose the Claude session to talk to", "เลือก Claude session ที่จะคุย")),
         ("/new", "", t("start a new Claude session", "เริ่ม Claude session ใหม่")),
+        ("/leave", "", t("leave the chosen session", "ออกจาก session ที่เลือกไว้")),
         (
             "/claude",
             t("<project> <prompt>", "<project> <คำสั่ง>"),
@@ -35,7 +36,7 @@ pub fn commands() -> [(&'static str, &'static str, &'static str); 11] {
 /// The commands that need nothing typed after them, Claude's first: one tap in the chat's menu.
 pub fn menu() -> Vec<(&'static str, &'static str)> {
     let mut all: Vec<_> = commands().into_iter().filter(|(_, args, _)| args.is_empty()).map(|(c, _, d)| (c, d)).collect();
-    all.sort_by_key(|(c, _)| !matches!(*c, "/sessions" | "/new" | "/mode" | "/stop"));
+    all.sort_by_key(|(c, _)| !matches!(*c, "/sessions" | "/new" | "/leave" | "/mode" | "/stop"));
     all
 }
 
@@ -55,7 +56,48 @@ pub fn parse_command(text: &str) -> Option<Command> {
     let m = COMMAND.captures(text)?;
     let rest = m.get(2).map(|r| r.as_str().trim().to_string()).unwrap_or_default();
     let args = if rest.is_empty() { vec![] } else { rest.split_whitespace().map(str::to_string).collect() };
-    Some(Command { cmd: m[1].to_lowercase(), args, rest })
+    let cmd = m[1].to_lowercase();
+    let cmd = ALIASES.iter().find(|(a, _)| *a == cmd).map_or(cmd, |(_, c)| c.to_string());
+    Some(Command { cmd, args, rest })
+}
+
+/// What people type for a command.
+const ALIASES: [(&str, &str); 14] = [
+    ("/session", "/sessions"),
+    ("/project", "/sessions"),
+    ("/projects", "/sessions"),
+    ("/cancel", "/leave"),
+    ("/exit", "/leave"),
+    ("/quit", "/leave"),
+    ("/repo", "/git"),
+    ("/repos", "/git"),
+    ("/hour", "/hours"),
+    ("/timesheet", "/hours"),
+    ("/modes", "/mode"),
+    ("/menu", "/help"),
+    ("/commands", "/help"),
+    ("/start", "/help"),
+];
+
+/// The command a mistyped one was meant to be: one letter off, two in a longer one.
+pub fn closest(cmd: &str) -> Option<&'static str> {
+    let far = |a: &str, b: &str| {
+        let b: Vec<char> = b.chars().collect();
+        let mut row: Vec<usize> = (0..=b.len()).collect();
+        for (i, x) in a.chars().enumerate() {
+            let mut diagonal = row[0];
+            row[0] = i + 1;
+            for (j, y) in b.iter().enumerate() {
+                let cost = diagonal + usize::from(x != *y);
+                diagonal = row[j + 1];
+                row[j + 1] = cost.min(diagonal + 1).min(row[j] + 1);
+            }
+        }
+        row[b.len()]
+    };
+    // A very long word is no typing mistake.
+    let near = commands().into_iter().map(|(c, _, _)| (far(&cmd.chars().take(20).collect::<String>(), c), c)).min_by_key(|(n, _)| *n)?;
+    (near.0 <= if cmd.len() > 5 { 2 } else { 1 }).then_some(near.1)
 }
 
 static PRIVATE_KEY: LazyLock<Regex> =
@@ -168,6 +210,19 @@ pub fn relative_time(unix_seconds: i64, now_seconds: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slip_of_the_finger_gets_a_hint() {
+        assert_eq!(closest("/sesions"), Some("/sessions"));
+        assert_eq!(closest("/taks"), Some("/tasks"));
+        assert_eq!(closest("/todat"), Some("/today"));
+        assert_eq!(closest("/nope"), None);
+        assert_eq!(closest(&format!("/{}", "x".repeat(4000))), None);
+        assert_eq!(parse_command("/Session").unwrap().cmd, "/sessions");
+        for (_, to) in ALIASES {
+            assert!(commands().iter().any(|(c, _, _)| *c == to), "{to}");
+        }
+    }
 
     #[test]
     fn parses_commands() {

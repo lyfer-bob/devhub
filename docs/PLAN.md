@@ -192,7 +192,7 @@ The person filter (top bar) decides whose points these are; everything on the pa
 
 Formula (user decision 2026-12-18, replacing the earlier Fibonacci formula):
 
-1. **A day's points** come from the timesheet (6.2): a full working day (Mon–Fri) = **2 points**, half-day leave = 1, Break Down / leave / holidays / Saturday–Sunday = 0, and reported OT = hours ÷ 4 on top. Without OT a day never adds up to more than 2 points.
+1. **A day's points**: a full working day (Mon–Fri) = **2 points**, half-day leave = 1, Break Down / leave / holidays / Saturday–Sunday = 0, and reported OT = hours ÷ 4 on top. Without OT a day never adds up to more than 2 points.
 2. **Split between tasks** by that day's hours × difficulty (1–5 from a mapped Notion property; if missing, estimated from commits and Claude sessions; with no data at all, 3), in steps of 0.25, and every task worked that day gets at least 0.25.
 3. **A sprint's achievable points** = the sum of its days per rule 1, normally 10 days × 2 − 2 (Break Down, the first day) = 18. **The current sprint shows only its days up to today** (user decision 2026-12-24): Break Down on Monday and today is Thursday → 3 man-days × 2 = 6 points, shown as `6 / 18`. Example sprint 103: 3 days of leave (one of them on the Break Down day) and 2 holidays → 5 days left × 2 = **10 points**.
 
@@ -202,11 +202,11 @@ Example: on one day, A for 5 h at difficulty 3 and B for 3 h at difficulty 3 →
 
 Rules as given:
 
-1. Monday–Friday add up to **exactly 8 h per day**. With a single task it counts as 8 h even if less was worked; with several tasks the 8 h are split between them.
+1. Monday–Friday add up to **exactly 8 h per day**. With a single task it counts as 8 h even if less was worked; with several tasks the 8 h are split between them, by their sprint points.
 2. Saturday–Sunday are 0 h except days with OT.
 3. Leave days and company holidays are 0 h and show the leave type from Notion (Annual leave, Sick leave, Company holiday, etc.).
 
-**How to know which task was worked on which day:** use the task's date range in Notion (start to finish, or the period it was In progress) together with the activity the app sees that day, such as commits on the task's branch, the task's Claude sessions and status changes. With several tasks on one day, split the 8 h by share of activity, rounded to 0.5 h so the total is exactly 8, and allow manual edits in the app (a task is found by typing part of its ID, title or project; stored locally, Notion untouched).
+**How to know which task was worked on which day:** use the task's date range in Notion (start to finish, or the period it was In progress) together with the activity the app sees that day, such as commits on the task's branch, the task's Claude sessions and status changes. The sprint points are worked out from that activity, and **the hours follow the points** (user decision 2026-12-26; `docs/POINTS.md`, section 8): 2 points = 8 h, a task with 2 points gets a whole day alone, and only tasks with points are listed. The total is exactly 8; allow manual edits in the app (a task is found by typing part of its ID, title or project; stored locally, Notion untouched).
 
 One record:
 
@@ -230,12 +230,14 @@ The core runs the bot itself, receiving messages with long polling (`getUpdates`
 | Command | What it does |
 | --- | --- |
 | `/today` | Today's meetings + tasks in progress |
-| `/tasks`, `/task DEV-142 done` | List tasks, change status in Notion |
+| `/tasks` | Tasks in progress (the filter of the Tasks page counts); tap one, then its new status. **All tasks** shows the others the filter lets through, eight at a time |
+| `/task DEV-142 done` | Change a status in one line. The number alone (`142`) will do; a missing or unclear status comes as buttons |
 | `/hours` | This month's man-hours + sprint points |
-| `/git <repo>` | Current branch, latest commit, ahead/behind |
+| `/git`, `/git api` | Tap a repo: current branch, latest commit, ahead/behind |
 | `/sessions` | Choose the Claude session to talk to, with buttons |
 | `/new` | Start a new session (tap the project) |
-| `/claude <project> <prompt>` | New session and first message in one line |
+| `/leave` (or `/cancel`) | Leave the chosen session |
+| `/claude <project> <prompt>` | New session and first message in one line. If the project is not clear, a tap says which one; it never starts in a guessed one |
 | `/mode`, `/mode auto` | Choose how freely Claude works from the phone |
 | `/stop` | Stop Claude (also a button under the progress message) |
 | `/help` | All commands |
@@ -246,9 +248,11 @@ The core runs the bot itself, receiving messages with long polling (`getUpdates`
 
 **Tasks only the lead changes** (user rule 2026-12-24): `DEVHUB_LOCKED_STATUSES` in the settings file names statuses such as Ready to Deploy. DevHub changes nothing on a task in one of them (no status, property, comment or **Start this task**) and moves no task into one; the Tasks page shows them read-only. The status is read from Notion right before each write, and if that fails nothing is written. Claude in DevHub is held to the same rule in every permission mode: the guard looks up the pages and blocks that a call of a Notion tool (or a command naming `api.notion.com`) would change. A script that hides the address or the id is not recognised.
 
+**Easy to use** (user request 2026-12-26): nothing has to be typed exactly. `/session`, `/repo`, `/project` and the like work too, a mistyped command gets a hint that can be tapped, an unknown mode shows the choices, and a message that waits for a pick is quoted above the buttons. Statuses of `DEVHUB_LOCKED_STATUSES` are never offered, and a task in one has no button.
+
 Working with Claude:
 
-- **Choose once, then just type** (user request 2026-12-25). The session is picked with buttons (latest sessions of all projects, or one project's, six at a time; ⏳ at work, ❓ waits for an answer) and remembered, also after a restart. Every message without `/` goes to it. A message typed before a session was picked waits for the pick (10 minutes at most) and is then sent. No session ids.
+- **Choose once, then just type** (user request 2026-12-25). The session is picked with buttons (latest sessions of all projects, or one project's, six at a time; ⏳ at work, ❓ waits for an answer) and remembered, also after a restart. Every message without `/` goes to it. A message typed before a session was picked waits for the pick (10 minutes at most) and is then sent. No session ids. **Cancel** closes the menu and changes nothing (a waiting message is dropped); **Leave session** or `/leave` forgets the choice, so the next message asks again. Work Claude has in hand goes on, and its answer still comes (user request 2026-12-26).
 - **Runs from the phone start in the `auto` mode** (user decision 2026-12-25: nobody can sit there and allow every command), and the user can choose another one: `/mode` shows Auto, Ask first (`default`), Accept edits and Plan only as buttons, `/mode auto` sets it at once. The choice is remembered until the bot is unpaired and also holds for a session another mode was used in before. `bypassPermissions` and `dontAsk` do not exist here either. DevHub's deny rules, the lock on the lead's tasks, the brake on MCP bursts and the folder question hold in every mode.
 - When an approval is needed, the card has **Allow**, **Deny** and **Allow all in this session**. "Allow all" lasts until that session is closed in DevHub, DevHub restarts or the bot is turned off; it never covers dangerous commands, ones DevHub cannot read, MCP bursts or questions, and everything it lets through is in the command log.
 - **Claude's questions are answered by tapping**, like on DevHub's card: one question at a time with every option explained, several picks where allowed, own words, back, then the summary with **Send answer**, **Change an answer** (then: which one) and **Skip**. A single question with one choice is answered by the tap itself.

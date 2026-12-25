@@ -65,9 +65,10 @@ that day. A BD that falls on a leave day is listed only if something was done an
 
 ## 4. How the points are split between tasks
 
-1. **Per day:** the counted tasks that have hours in the timesheet that day share that day's
-   points by **hours × difficulty**.
-2. **Leftover:** days so far with no hours on a counted task go into a pool.
+1. **Per day:** the counted tasks with activity that day (section 5) share that day's points by
+   **activity hours × difficulty**. Activity hours are the day's 8 h split by activity, or the hours
+   typed by hand for that day.
+2. **Leftover:** days so far with no activity on a counted task go into a pool.
    The pool is shared among the sprint's counted tasks by (hours in the sprint, at least 1) ×
    difficulty. So **the tasks always add up to the points of the days so far**. A task
    nobody has worked on yet gets points only from that pool.
@@ -77,7 +78,7 @@ that day. A BD that falls on a leave day is listed only if something was done an
 
 Example day: A 5 h, B 3 h, both difficulty 3 → 15 : 9 → A 1.25 + B 0.75 = 2.
 
-## 5. What counts as work time (timesheet activity)
+## 5. What counts as activity
 
 - Commits on the task branch, status changes, and "in progress" status days.
 - **Claude sessions: only days on which a person typed a prompt** (read from the transcript).
@@ -139,6 +140,32 @@ Sprint points can each show another person). It is saved in the app (`personFilt
   hours for nobody.
 - The Timesheet page, its export and the Telegram bot (`/hours`, the summary it sends on the last
   working day of a sprint) are always the user's own.
+
+## 8. From points to the timesheet
+
+The timesheet **follows the points** (user decision 2026-12-26), so both always name the same tasks:
+**2 points = 1 man-day = 8 h**, 1 point = 4 h, 0.25 point = 1 h (`dayPoints` changes the rate).
+
+1. The points of a sprint are worked out first (sections 1 to 4). Only tasks with points get hours;
+   a task that only changed its status, or whose status does not count, gets none.
+2. **A task with a whole day's worth gets that whole day alone**, on the day it was worked on most.
+   Example: DEV-101 has 2 points → one day with DEV-101, 8 h.
+3. The rest fill the other days one after the other, in the order the tasks were worked on, so a day
+   has as few tasks as possible. Every full day is exactly 8 h, half-day leave 4 h.
+4. A task's hours over the sprint = its points × 4. The points page shows the same hours.
+
+What stays as it is:
+
+- **Hours typed by hand.** They count towards their task and the other days take the rest. When that
+  cannot come out even (more hours typed than the task has points), the other days are scaled to stay full.
+- **Overtime reported on a task** stays on that task and day.
+- Leave, holidays, days ahead, and Break Down days. A sprint's first day that is a Break Down day only
+  by the rule in section 3 (not in the calendar) shows its activity.
+- A sprint without any counted task, and everything while DevHub does not know which person is the
+  user: those days are split by activity alone.
+
+Points of the current sprint change as it goes on, so its earlier days can still change until the sprint
+is over. A past sprint counts its tasks whatever their status (section 2).
 
 ## Settings (`/dashboard/config`)
 

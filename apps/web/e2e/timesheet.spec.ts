@@ -108,7 +108,13 @@ test('points of the sprint with the reasons', async ({ page }) => {
   const table = page.getByTestId('pts-table');
   await expect(table).toBeVisible();
   await table.locator('tbody tr').first().click();
-  await expect(page.getByTestId('pts-why')).toContainText("of the day's");
+  // On a weekend the day's work is the overtime alone: one task.
+  await expect(page.getByTestId('pts-why')).toContainText(
+    /of the day's|the only task with work that day/,
+  );
+  // The hours follow the points: 2 points = 8 h.
+  const cells = await table.locator('tbody tr').first().locator('td').allTextContents();
+  expect(Number(cells[1])).toBe(parseFloat(cells[4]!) * 4);
   await expect(page.getByTestId('pts-capacity')).toContainText(/\d+ days × 2/);
   // Points only for the days up to today.
   await expect(page.getByTestId('pts-total')).toContainText(/Up to today: \d+ man-days? × 2/);
