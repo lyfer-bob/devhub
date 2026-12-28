@@ -59,6 +59,11 @@ const server = createServer((req, res) => {
         if (path === '/_control/notion/token') return send(notion.token);
         if (path === '/_control/notion/add')
           return send(notion.addPage(String(b.ds), b.props as never));
+        if (path === '/_control/notion/picture') {
+          const bytes = Buffer.from(String(b.base64), 'base64');
+          notion.addPicture(String(b.title), String(b.name), String(b.type), bytes);
+          return send({ ok: true });
+        }
         // A board as big as a real team's: `n` finished tasks, spread over `people`.
         if (path === '/_control/notion/many') {
           const people = b.people as string[];

@@ -2,8 +2,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { expect, test, type Page } from '@playwright/test';
-import { E2E_TOKEN } from '../playwright.config';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { E2E_TOKEN, fakesUrl } from '../playwright.config';
 
 // Runs against the in-memory fake Notion API (DEVHUB_NOTION_FAKE=1). The fake accepts only
 // this test token; nothing reaches notion.com.
@@ -102,6 +102,187 @@ test('a task in a status only the lead sets can be read, not changed', async ({ 
   await expect(drawer.getByLabel('Write a comment')).toBeHidden();
 });
 
+const TASK_WITH_PICTURES = ['Add export to CSV', 'Fix login redirect loop'] as const;
+
+/** Phone screens side by side with a caption above each, two rows: before and after. */
+const phones = `<body style="margin:0;background:#fff;font:24px sans-serif;display:grid;gap:12px;
+  grid-template-columns:repeat(4,1fr)">${'<div>all codes known<div style="height:900px;background:linear-gradient(#ddd6f0,#eee)"></div>After</div>'.repeat(8)}</body>`;
+const lines = `<body style="margin:0;background:#fff;font:20px sans-serif">${'<p>a line of a log</p>'.repeat(400)}</body>`;
+
+/** Every way a capture comes out: [name, width, height, type]. */
+const CAPTURES = [
+  ['before-after.png', 1600, 1900, 'png', phones],
+  ['long-page.png', 700, 5000, 'png', lines],
+  ['wide-table.png', 5000, 500, 'png', lines],
+  ['photo.jpg', 2400, 1600, 'jpeg', phones],
+  ['one-window.png', 1360, 860, 'png', phones],
+  ['button.png', 40, 30, 'png', lines],
+] as const;
+
+async function openPicture(page: Page, task: string, name: string) {
+  const card = page.getByTestId('task-card').filter({ hasText: task });
+  if (!(await page.getByTestId('task-drawer').isVisible())) await card.click();
+  const small = page.getByTestId('task-drawer').getByRole('img', { name });
+  await page
+    .getByTestId('task-image')
+    .filter({ has: page.locator('figcaption', { hasText: name }) })
+    .scrollIntoViewIfNeeded();
+  await expect(small).toHaveAttribute('src', /^blob:/);
+  await small.click();
+  const picture = page.getByTestId('image-view').getByRole('img');
+  await expect(picture).toBeVisible();
+  return picture;
+}
+
+/** The four corners are on screen and nothing lies over them. */
+async function cornersSeen(picture: Locator) {
+  return picture.evaluate((i) => {
+    const r = i.getBoundingClientRect();
+    const at = (x: number, y: number) => document.elementFromPoint(x, y) === i;
+    // 6 px in: the corners are round.
+    return [
+      at(r.left + 6, r.top + 6),
+      at(r.right - 6, r.top + 6),
+      at(r.left + 6, r.bottom - 6),
+      at(r.right - 6, r.bottom - 6),
+    ];
+  });
+}
+
+test('capture, put it in Notion, open it from the task: whole, in every shape', async ({
+  page,
+  browser,
+}, info) => {
+  // The capture: a real screenshot of a page, taken by the browser.
+  const camera = await browser.newPage({ deviceScaleFactor: 1 });
+  for (const [i, [name, width, height, type, html]] of CAPTURES.entries()) {
+    await camera.setViewportSize({ width, height });
+    await camera.setContent(html);
+    const shot = await camera.screenshot({ type });
+    // In Notion: pictures on two different tasks.
+    const res = await page.request.post(`${fakesUrl(info.project.name)}/_control/notion/picture`, {
+      data: {
+        title: TASK_WITH_PICTURES[i % 2],
+        name,
+        type: `image/${type}`,
+        base64: shot.toString('base64'),
+      },
+    });
+    expect(res.ok()).toBe(true);
+  }
+  await camera.close();
+
+  for (const win of [
+    { width: 1360, height: 860 },
+    { width: 900, height: 600 },
+    { width: 1920, height: 1080 },
+  ]) {
+    await page.setViewportSize(win);
+    for (const [i, [name, w, h]] of CAPTURES.entries()) {
+      await page.goto('about:blank');
+      await page.goto(`/tasks#token=${E2E_TOKEN}`);
+      const picture = await openPicture(page, TASK_WITH_PICTURES[i % 2]!, name);
+      const what = `${name} in ${win.width}×${win.height}`;
+      // It is the capture itself, not cut or scaled on the way.
+      expect(
+        await picture.evaluate((p: HTMLImageElement) => [p.naturalWidth, p.naturalHeight]),
+        what,
+      ).toEqual([w, h]);
+      const b = (await picture.boundingBox())!;
+      expect(b.x, what).toBeGreaterThanOrEqual(0);
+      expect(b.y, what).toBeGreaterThanOrEqual(0);
+      expect(b.x + b.width, what).toBeLessThanOrEqual(win.width);
+      expect(b.y + b.height, what).toBeLessThanOrEqual(win.height);
+      expect(Math.abs(b.x + b.width / 2 - win.width / 2), what).toBeLessThan(2);
+      // The space above is the bar's (56) and below 24: no empty half of a window.
+      expect(Math.abs(b.y - 56 - (win.height - 24 - b.y - b.height)), what).toBeLessThan(2);
+      expect(Math.abs(b.width / b.height / (w / h) - 1), what).toBeLessThan(0.05);
+      // As large as fits, and never blown up.
+      const fit = Math.min(1, (win.width - 48) / w, (win.height - 80) / h);
+      expect(Math.abs(b.width - w * fit), what).toBeLessThan(2);
+      expect(await cornersSeen(picture), what).toEqual([true, true, true, true]);
+
+      // Esc closes the picture, not the task.
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('image-view')).toHaveCount(0);
+      await expect(page.getByTestId('task-drawer')).toBeVisible();
+    }
+  }
+});
+
+test('an open picture: enlarge, scroll to every edge, drag, resize the window', async ({
+  page,
+}) => {
+  const win = { width: 1360, height: 860 };
+  await page.setViewportSize(win);
+  await page.goto(`/tasks#token=${E2E_TOKEN}`);
+  const view = page.getByTestId('image-view');
+  const picture = await openPicture(page, TASK_WITH_PICTURES[0], 'before-after.png');
+  const at = async () => (await picture.boundingBox())!;
+  const whole = await at();
+  // The task behind it is dimmed too.
+  const z = await page.evaluate(() =>
+    ['.img-overlay', '.drawer'].map((q) => +getComputedStyle(document.querySelector(q)!).zIndex),
+  );
+  expect(z[0]).toBeGreaterThan(z[1]!);
+
+  // A click enlarges to the picture's own size, and the spot clicked on stays under the pointer.
+  const spot = { x: whole.x + whole.width * 0.4, y: whole.y + whole.height * 0.75 };
+  await page.mouse.click(spot.x, spot.y);
+  await expect(view.getByText('100%')).toBeVisible();
+  let b = await at();
+  expect(Math.round(b.width)).toBe(1600);
+  expect(Math.abs((spot.x - b.x) / b.width - 0.4)).toBeLessThan(0.01);
+  expect(Math.abs((spot.y - b.y) / b.height - 0.75)).toBeLessThan(0.01);
+
+  // The wheel reaches the bottom right corner and the top left one.
+  // WebKit can drop a wheel event sent right after the picture grew; a real wheel sends many.
+  await expect(async () => {
+    await page.mouse.wheel(4000, 4000);
+    await page.waitForTimeout(200);
+    const p = await at();
+    expect(p.y + p.height).toBeLessThan(win.height);
+    expect(p.x + p.width).toBeLessThan(win.width);
+  }).toPass({ timeout: 5000 });
+  await expect(async () => {
+    await page.mouse.wheel(-4000, -4000);
+    await page.waitForTimeout(200);
+    const p = await at();
+    expect(p.y).toBeGreaterThanOrEqual(0);
+    expect(p.x).toBeGreaterThanOrEqual(0);
+  }).toPass({ timeout: 5000 });
+
+  // Dragging moves it and does not count as a click.
+  b = await at();
+  await page.mouse.move(600, 500);
+  await page.mouse.down();
+  await page.mouse.move(400, 350, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(async () => Math.round((await at()).y - b.y)).toBe(-150);
+  await expect(view.getByText('100%')).toBeVisible();
+
+  // Buttons and keys; a click on the enlarged picture shows all of it again.
+  await view.getByRole('button', { name: 'Larger' }).click();
+  await expect(view.getByText('150%')).toBeVisible();
+  await page.keyboard.press('-');
+  await expect(view.getByText('100%')).toBeVisible();
+  await page.mouse.click(600, 500);
+  await expect.poll(async () => Math.round((await at()).width)).toBe(Math.round(whole.width));
+  await expect(view.getByRole('button', { name: 'Smaller' })).toBeDisabled();
+
+  // The window changes size: still whole.
+  await page.setViewportSize({ width: 1000, height: 640 });
+  await expect.poll(async () => Math.round((await at()).height)).toBe(640 - 80);
+  expect(await cornersSeen(picture)).toEqual([true, true, true, true]);
+  await page.setViewportSize(win);
+  await expect.poll(async () => Math.round((await at()).height)).toBe(win.height - 80);
+
+  // Beside the picture closes the viewer only.
+  await page.mouse.click(5, win.height / 2);
+  await expect(view).toHaveCount(0);
+  await expect(page.getByTestId('task-drawer')).toBeVisible();
+});
+
 test('drag a card to another status and edit in the drawer', async ({ page }) => {
   await page.goto(`/tasks#token=${E2E_TOKEN}`);
   const card = page.getByTestId('task-card').filter({ hasText: 'Fix login redirect loop' });
@@ -139,8 +320,13 @@ test('drag a card to another status and edit in the drawer', async ({ page }) =>
   expect(srcs.every((u) => u?.startsWith('blob:') || u?.startsWith('data:'))).toBe(true);
   await shot.click();
   await expect(page.locator('.img-full img')).toBeVisible();
-  await page.locator('.img-full').click();
+  await page.getByTestId('image-view').getByRole('button', { name: 'Close' }).click();
   await expect(page.locator('.img-full')).toHaveCount(0);
+  // Pictures above load when they come near and push the form down: click once they are all there.
+  await expect(async () => {
+    await drawer.getByLabel('Write a comment').scrollIntoViewIfNeeded();
+    await expect(drawer.getByText('Loading image…')).toHaveCount(0, { timeout: 500 });
+  }).toPass({ timeout: 10_000 });
   await drawer.getByLabel('Write a comment').fill('ทดสอบจาก E2E');
   await drawer.getByRole('button', { name: 'Send' }).click();
   await expect(drawer.getByTestId('task-comments')).toContainText('ทดสอบจาก E2E');

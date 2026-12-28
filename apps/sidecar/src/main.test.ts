@@ -2,8 +2,8 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createInterface } from 'node:readline';
 import { afterEach, describe, expect, it } from 'vitest';
+import { lines as linesOf } from './transcript';
 
 // The stdio protocol, end to end, with the scripted fake SDK (no model is called).
 const kids: ReturnType<typeof spawn>[] = [];
@@ -20,10 +20,12 @@ function start() {
   kids.push(child);
   const lines: Record<string, unknown>[] = [];
   const waiters: (() => void)[] = [];
-  createInterface({ input: child.stdout! }).on('line', (l) => {
-    lines.push(JSON.parse(l) as Record<string, unknown>);
-    waiters.splice(0).forEach((w) => w());
-  });
+  void (async () => {
+    for await (const l of linesOf(child.stdout!)) {
+      lines.push(JSON.parse(l) as Record<string, unknown>);
+      waiters.splice(0).forEach((w) => w());
+    }
+  })();
   const next = async (pred: (m: Record<string, unknown>) => boolean) => {
     for (;;) {
       const hit = lines.find(pred);
@@ -87,6 +89,13 @@ describe('claude sidecar', () => {
     expect(now.result).toEqual({ model: 'fake-large-2', effort: 'low' });
     const bad = await s.call('setModel', { runId: 'r1', model: 'nope' });
     expect(String(bad.error)).toContain('not found');
+  }, 20_000);
+
+  it('takes a message with a line separator inside', async () => {
+    const s = start();
+    await s.next((m) => m.event === 'ready');
+    const r = await s.call('no\u2028such', {});
+    expect(r.error).toBe('unknown method no\u2028such');
   }, 20_000);
 
   it('writes one text without tools or settings, and says why it could not', async () => {

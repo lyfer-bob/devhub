@@ -532,11 +532,16 @@ fn read_prompt_days(db: &rusqlite::Connection, file: &std::path::Path) -> Option
     }
     let mut f = std::fs::File::open(file).ok()?;
     f.seek(SeekFrom::Start(from)).ok()?;
-    let mut bytes = Vec::with_capacity((len - from) as usize);
-    f.take(len - from).read_to_end(&mut bytes).ok()?;
-    // Only whole lines: a line still being written is read next time.
-    let whole = bytes.iter().rposition(|b| *b == b'\n').map(|i| i + 1).unwrap_or(0);
-    days.extend(files::prompt_days(&String::from_utf8_lossy(&bytes[..whole])));
+    // Line by line: these files can be hundreds of MB. Only whole lines: one still being written
+    // is read next time.
+    let mut whole = 0;
+    files::each_line(f.take(len - from), |line, bytes| {
+        if line.ends_with('\n') {
+            whole += bytes;
+            days.extend(files::prompt_days(line));
+        }
+    })
+    .ok()?;
     let list: Vec<&String> = { let mut v: Vec<&String> = days.iter().collect(); v.sort(); v };
     let _ = db.execute(
         "INSERT INTO claude_prompt_days (file, read_to, days) VALUES (?1, ?2, ?3)
@@ -1727,9 +1732,12 @@ fn edits_of(projects: &[String], sids: &HashSet<String>) -> HashMap<String, Vec<
                 let subs = std::fs::read_dir(dir.join("subagents")).into_iter().flatten().flatten().map(|f| f.path());
                 paths.extend(subs.filter(|f| f.extension().is_some_and(|x| x == "jsonl")));
             }
-            let text = |f: &std::path::PathBuf| Some(String::from_utf8_lossy(&std::fs::read(f).ok()?).into_owned());
-            let edits = paths.iter().filter_map(text).flat_map(|t| files::edits(&t, p)).filter(|e| !is_doc(&e.1));
-            Some((sid.clone(), edits.collect()))
+            let mut edits = vec![];
+            for f in paths.iter().filter_map(|f| std::fs::File::open(f).ok()) {
+                let _ = files::each_line(f, |line, _| edits.extend(files::edits(line, p)));
+            }
+            edits.retain(|e| !is_doc(&e.1));
+            Some((sid.clone(), edits))
         })
     };
     sids.iter().filter_map(read).collect()

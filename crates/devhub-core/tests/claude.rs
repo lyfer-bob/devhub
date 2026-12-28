@@ -103,7 +103,7 @@ async fn lists_terminal_sessions_opens_history_and_renames_tags_forks() {
     let sid = sessions[0]["id"].as_str().unwrap().to_string();
     let (_, h) = call(&t.core, "GET", &format!("/claude/projects/{pid}/sessions/{sid}"), None).await;
     let kinds: Vec<&str> = h["items"].as_array().unwrap().iter().map(|i| i["kind"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["user", "assistant"]);
+    assert_eq!(kinds, ["user", "assistant", "notice"]);
     assert_eq!(h["usage"]["inputTokens"], json!(1200));
     assert_eq!(h["usage"]["costUsd"], Value::Null);
 

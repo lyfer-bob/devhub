@@ -15,6 +15,8 @@ use crate::api::model::{js_len, js_take};
 
 pub const TOOL_TEXT: usize = 4000;
 pub const INPUT_STRING: usize = 2000;
+/// Longest line about background work.
+const NOTE: usize = 200;
 
 /// `s.slice(0, n) + "… (len chars)"` when longer than `n` (JS lengths).
 pub fn short(s: &str, n: usize) -> String {
@@ -114,6 +116,30 @@ fn is_internal_text(s: &str) -> bool {
     ["<command-", "<local-command", "<system-reminder>", "Caveat: The messages below"]
         .iter()
         .any(|p| t.starts_with(p))
+}
+
+/// What Claude Code tells Claude about background work (a command, a subagent) comes as user text.
+/// Nobody typed it: the chat shows one short line for each.
+fn background_note(s: &str) -> Option<String> {
+    if !s.trim_start().starts_with("<task-notification>") {
+        return None;
+    }
+    let line = |part: &str| {
+        let sum = part.split_once("<summary>").and_then(|(_, r)| r.split_once("</summary>")).map_or("", |(s, _)| s.trim());
+        let sum = sum.strip_prefix("Background command ").unwrap_or(sum).lines().next().unwrap_or("");
+        let sum = sum.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&");
+        if sum.is_empty() {
+            crate::i18n::t("Background work finished", "งานเบื้องหลังจบแล้ว").to_string()
+        } else {
+            let sum = if js_len(&sum) > NOTE { format!("{}…", js_take(&sum, NOTE)) } else { sum };
+            crate::tr!("Background work: {sum}", "งานเบื้องหลัง: {sum}")
+        }
+    };
+    Some(s.split("<task-notification>").skip(1).map(line).collect::<Vec<_>>().join("\n"))
+}
+
+fn notice(id: &str, text: &str) -> Value {
+    json!({ "kind": "notice", "id": id, "text": text, "error": false })
 }
 
 /// The user's bubble: what was typed, and the attached files apart from it.
@@ -245,6 +271,9 @@ impl ChatBuilder {
     pub fn user(&mut self, message: &Value, uuid: &str, is_meta: bool) -> Vec<Value> {
         let c = message.get("content").unwrap_or(&Value::Null);
         if let Value::String(s) = c {
+            if let Some(n) = background_note(s) {
+                return vec![self.upsert(notice(uuid, &n))];
+            }
             if is_meta || is_internal_text(s) {
                 return vec![];
             }
@@ -278,8 +307,13 @@ impl ChatBuilder {
                     out.push(self.upsert(row));
                 }
                 Some("text") => {
-                    if let Some(t) = b.get("text").and_then(Value::as_str) {
-                        texts.push(t.to_string());
+                    let Some(t) = b.get("text").and_then(Value::as_str) else { continue };
+                    match background_note(t) {
+                        Some(n) => {
+                            let id = format!("{uuid}:note:{}", out.len());
+                            out.push(self.upsert(notice(&id, &n)));
+                        }
+                        None => texts.push(t.to_string()),
                     }
                 }
                 _ => {}
@@ -340,8 +374,16 @@ pub fn history_to_chat(entries: &[Value]) -> (Vec<Value>, Usage) {
                     }
                 }
             }
+            // Claude Code wrote this one for Claude, in place of the messages before it.
+            Some("user") if e.get("isCompactSummary") == Some(&Value::Bool(true)) => {
+                b.upsert(notice(&uuid, crate::i18n::t(
+                    "The conversation got long: Claude goes on from a summary of the earlier messages",
+                    "บทสนทนายาวแล้ว: Claude ทำงานต่อจากสรุปของข้อความก่อนหน้า",
+                )));
+            }
             Some("user") => {
-                b.user(&m, &uuid, e.get("isMeta") == Some(&Value::Bool(true)));
+                let meta = ["is_meta", "isMeta"].iter().any(|k| e.get(k) == Some(&Value::Bool(true)));
+                b.user(&m, &uuid, meta);
             }
             _ => {}
         }
@@ -376,6 +418,36 @@ mod tests {
         assert_eq!(items[2]["result"], "line1");
         assert_eq!(items[2]["name"], "Read");
         assert_eq!(usage.json(), json!({ "inputTokens": 13, "outputTokens": 7, "cacheReadTokens": 7, "costUsd": null }));
+    }
+
+    #[test]
+    fn what_claude_code_wrote_is_no_user_bubble() {
+        let done = |s: &str| format!("<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>{s}</summary>\n</task-notification>");
+        let e = |u: &str, c: Value| json!({ "type": "user", "uuid": u, "message": { "role": "user", "content": c } });
+        let mut meta = e("m", json!("Continue from where you left off."));
+        meta["is_meta"] = json!(true);
+        let mut sum = e("s", json!("This session is being continued …"));
+        sum["isCompactSummary"] = json!(true);
+        let cmd = "Background command \"Build &amp; run\" completed (exit code 0)";
+        let (items, _) = history_to_chat(&[
+            sum,
+            meta,
+            e("n1", json!(done(cmd))),
+            e("n2", json!([{ "type": "text", "text": done("") }, { "type": "text", "text": "and now this" }])),
+            e("n3", json!(format!("{}\n{}", done("a"), done(&"x".repeat(500))))),
+            e("u", json!("what is a <task-notification>?")),
+        ]);
+        let got: Vec<(&str, &str)> = items.iter().map(|i| (i["kind"].as_str().unwrap(), i["text"].as_str().unwrap())).collect();
+        assert_eq!(got[0].0, "notice");
+        assert!(got[0].1.contains("summary"), "{got:?}");
+        assert_eq!(got[1], ("notice", "Background work: \"Build & run\" completed (exit code 0)"));
+        assert_eq!(got[2], ("notice", "Background work finished"));
+        assert_eq!(got[3], ("user", "and now this"));
+        let lines: Vec<&str> = got[4].1.lines().collect();
+        assert_eq!((got[4].0, lines.len(), lines[0]), ("notice", 2, "Background work: a"));
+        assert!(lines[1].chars().count() < 230 && lines[1].ends_with('…'));
+        assert_eq!(got[5], ("user", "what is a <task-notification>?"));
+        assert_eq!(items.len(), 6);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //! overtime; `dashboard::my_day`) and writes their ids, titles and statuses itself; Claude only
 //! puts the notes from Notion and the commit messages in plain words. Others can write in Notion,
 //! so Claude has no tools here (`Claude::text`). Without Claude the report still goes out, with
-//! the commit messages.
+//! the commit messages, but only when Claude failed a few times: not because the computer slept.
 
 use std::sync::Arc;
 
@@ -24,6 +24,10 @@ const MAX_TASKS: usize = 10;
 /// Of a page: its start (what the task is) and its end (what was written last).
 const PAGE_HEAD: usize = 3000;
 const PAGE_TAIL: usize = 5000;
+/// Claude is asked this often before the commits go out instead.
+const TRIES: u32 = 3;
+/// Claude's answer never takes longer (`claude::TEXT`), so the computer slept meanwhile.
+const SLEPT_MS: i64 = 150_000;
 const MAX_LINE: usize = 300;
 const MAX_POINTS: usize = 5;
 /// Between two tasks.
@@ -228,6 +232,8 @@ pub struct Ready {
     text: String,
     told: Told,
     log: String,
+    /// Claude did not write it: why, and whether the computer slept while it was asked.
+    failed: Option<(String, bool)>,
 }
 
 /// `at`: the time of day the report is for ("HH:MM").
@@ -243,6 +249,7 @@ async fn report(core: &Arc<Core>, date: &str, s: &Settings, at: &str) -> Result<
             "overtime": w.ot.as_ref().map(|o| &o.0), "commits": w.commits, "files": w.files, "notes": notes(core, w).await }));
     }
     let (mut parts, mut why) = (None, None);
+    let asked = crate::dates::now_ms();
     if !tasks.is_empty() {
         let prompt = redact_secrets(&serde_json::to_string(&material).unwrap_or_default());
         match core.claude.text(core, &system(th, date, s), &prompt).await {
@@ -253,13 +260,15 @@ async fn report(core: &Arc<Core>, date: &str, s: &Settings, at: &str) -> Result<
     let n = tasks.len();
     let mut msg = compose(th, date, date == crate::local_today(), &tasks, more, parts.as_deref());
     let mut log = crate::tr!("{date} · {n} tasks", "{date} · {n} task");
+    let mut failed = None;
     if n > 0 && parts.is_none() {
         let why = why.unwrap_or_else(|| i18n::t("unreadable answer", "อ่านคำตอบไม่ได้").into());
         msg += if th { "\n\n(Claude สรุปให้ไม่ได้ จึงแสดง commit แทน)" } else { "\n\n(Claude could not summarise, so these are the commits)" };
         log += &format!(" · Claude: {why}");
+        failed = Some((why, crate::dates::now_ms() - asked > SLEPT_MS));
     }
     let ot = tasks.iter().filter_map(|w| Some((w.ot.as_ref()?.0.clone(), w.page_id.clone()))).collect();
-    Ok(Ready { date: date.into(), text: msg, told: Told { at: written, ot }, log })
+    Ok(Ready { date: date.into(), text: msg, told: Told { at: written, ot }, log, failed })
 }
 
 async fn send(core: &Arc<Core>, text: &str) -> Result<(), String> {
@@ -292,12 +301,25 @@ pub async fn check(core: &Arc<Core>, now: &str) -> Result<(), String> {
         Some(r) => r,
         None => {
             let r = report(core, &date, &s, &s.time).await?;
+            if let Some((why, slept)) = &r.failed {
+                let mut tries = core.telegram.daily_tries.lock().unwrap();
+                if tries.0 != date {
+                    *tries = (date.clone(), 0);
+                }
+                if !slept {
+                    tries.1 += 1;
+                }
+                if tries.1 < TRIES {
+                    return Err(crate::tr!("Claude: {why}. Trying again soon", "Claude: {why} จะลองใหม่อีกครั้ง"));
+                }
+            }
             *core.telegram.daily_ready.lock().unwrap() = Some(r.clone());
             r
         }
     };
     send(core, &r.text).await?;
     *core.telegram.daily_ready.lock().unwrap() = None;
+    *core.telegram.daily_tries.lock().unwrap() = Default::default();
     let mut s = load(core);
     s.sent = date;
     s.told = r.told;

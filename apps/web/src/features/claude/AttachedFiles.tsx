@@ -1,8 +1,8 @@
 import { useContext, useEffect, useState } from 'react';
-import * as Dialog from '@radix-ui/react-dialog';
 import { t, type Attachment } from '@devhub/shared';
 import { Icon, Spinner } from '@devhub/ui';
 import { api } from '../../lib/api';
+import { ImageView } from '../tasks/ImageView';
 import { MdLinks } from '../tasks/markdown';
 
 /** The picture as a `blob:` URL (allowed by the CSP); null while loading or when it is gone. */
@@ -53,21 +53,7 @@ function Chip({ file, onRemove }: { file: Attachment; onRemove?: () => void }) {
           ✕
         </button>
       )}
-      {url && (
-        <Dialog.Root open={full} onOpenChange={setFull}>
-          <Dialog.Portal>
-            <Dialog.Overlay className="overlay img-overlay" />
-            <Dialog.Content
-              className="img-full"
-              aria-describedby={undefined}
-              onClick={() => setFull(false)}
-            >
-              <Dialog.Title className="sr-only">{file.name}</Dialog.Title>
-              <img src={url} alt={file.name} />
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
-      )}
+      {url && <ImageView open={full} onOpenChange={setFull} url={url} label={file.name} />}
     </div>
   );
 }

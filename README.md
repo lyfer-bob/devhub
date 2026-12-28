@@ -5,7 +5,7 @@
 **One desktop app for a developer's whole day.**
 API client · Git viewer · Claude Code · Notion tasks · Google Calendar · timesheet and sprint points · Telegram approvals
 
-[![Version](https://img.shields.io/badge/version-1.4.0-6C5CE7)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.4.1-6C5CE7)](CHANGELOG.md)
 ![macOS](https://img.shields.io/badge/macOS-12%2B-000000?logo=apple&logoColor=white)
 ![Windows](https://img.shields.io/badge/Windows-10%20%7C%2011-0078D6?logo=windows&logoColor=white)
 ![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)

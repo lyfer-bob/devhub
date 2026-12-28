@@ -432,6 +432,15 @@ table.t tr:hover td{background:var(--panel2)}
 .filter-add{border:1px dashed var(--border2);border-radius:999px;background:none;color:var(--muted);font-size:var(--fs-sm);padding:3px 12px;cursor:pointer}
 .overdue{color:var(--red)}
 .drawer{position:fixed;top:0;right:0;bottom:0;width:min(760px,100vw);background:var(--panel);border-left:1px solid var(--border2);box-shadow:var(--shadow);z-index:51;padding:14px 48px 40px;overflow:auto}
+.md-img{margin:8px 0}
+.md-img button{display:block;padding:0;border:1px solid var(--border);border-radius:6px;background:var(--panel2);cursor:zoom-in;max-width:100%;overflow:hidden}
+.md-img svg{display:block;width:420px;max-width:100%;height:auto}
+.md-img figcaption{margin-top:4px;font-size:var(--fs-sm);color:var(--muted)}
+.img-full{position:fixed;inset:0;z-index:60}
+.img-scroll{position:absolute;inset:0;display:flex;padding:56px 24px 24px;overflow:hidden;outline:none}
+.img-scroll.large{overflow:auto}
+.img-scroll svg{flex:none;margin:auto;border-radius:6px;cursor:zoom-in}
+.img-bar{position:absolute;top:12px;right:24px;display:flex;gap:4px;padding:3px;border:1px solid var(--border2);border-radius:8px;background:var(--panel);box-shadow:var(--shadow)}
 .drawer h2{font-size:var(--fs-2xl);line-height:1.25;margin:18px 0 14px}
 .props{display:grid;grid-template-columns:180px minmax(0,1fr);gap:8px;align-items:center;margin-bottom:18px}
 .prop-id{display:flex;align-items:center}
@@ -462,7 +471,7 @@ table.t tr:hover td{background:var(--panel2)}
 <body>
 <div class="app">
   <aside class="sidebar">
-    <div class="brand"><div class="logo">D</div><div><b>DevHub</b><small class="num" title="DevHub version 1.4.0">v1.4.0 · local</small></div></div>
+    <div class="brand"><div class="logo">D</div><div><b>DevHub</b><small class="num" title="DevHub version 1.4.1">v1.4.1 · local</small></div></div>
     <div class="search-btn" id="openPal"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span data-i="search">Search or run…</span><span class="kbd">⌘K</span></div>
     <nav class="nav" id="nav"></nav>
     <div class="sidebar-foot">
@@ -771,7 +780,7 @@ const COMMITS = [
   {h:'77f2b3c', m:'fix(api): handle empty payload', a:'Alex', t:'yesterday', lane:2, par:[6], refs:[['fix/DEV-139','yellow']]},
   {h:'3d9c5e8', m:'feat(auth): token service skeleton', a:'Claude', t:'yesterday', lane:1, par:[6], refs:[]},
   {h:'b81f4a2', m:'docs: update README', a:'Kim', t:'2 days ago', lane:0, par:[7], refs:[]},
-  {h:'0c2e9d1', m:'release v1.4.0', a:'Kim', t:'3 days ago', lane:0, par:[8], refs:[['v1.4.0','blue']]},
+  {h:'0c2e9d1', m:'release v1.4.1', a:'Kim', t:'3 days ago', lane:0, par:[8], refs:[['v1.4.1','blue']]},
   {h:'5aa71f0', m:'feat(order): pagination for order list', a:'Sam', t:'4 days ago', lane:0, par:[], refs:[]}
 ];
 const LANEC=['var(--green)','var(--accent)','var(--yellow)'];
@@ -814,7 +823,7 @@ R.git = () => `
     <div class="branch"><span class="mono muted">origin/main</span></div>
     <div class="branch"><span class="mono muted">origin/feature/DEV-142</span></div>
     <div class="nav-label" style="padding-left:6px">Tags (1)</div>
-    <div class="branch"><span class="mono muted">v1.4.0</span></div>
+    <div class="branch"><span class="mono muted">v1.4.1</span></div>
     <div style="padding:14px 4px 0;margin-top:auto;display:grid;grid-template-columns:minmax(0,1fr);gap:6px"><button class="btn sm" style="width:100%;justify-content:center" onclick="toast('Comparing feature/DEV-142 with main · 3 commits, 4 files')">Compare with main</button><button class="btn ghost sm" style="justify-content:center" onclick="toast('Pick two branches or commits')">Compare 2 branches/commits…</button><button class="btn ghost sm" style="justify-content:center" onclick="toast('Removes it from the list only; the folder stays')">Remove repo from list</button></div>
   </div>
   <div class="card" style="overflow:auto">
@@ -929,6 +938,7 @@ R.claude = () => `
         <div class="tool"><div class="tool-h">✓ <b>Write</b> <span class="mono">src/auth/rate-limit.ts</span> <span style="margin-left:auto" class="up">+42</span></div></div>
         <div class="tool"><div class="tool-h">✓ <b>Bash</b> <span class="mono">git commit -m "feat: limit logins"</span> <button class="btn ghost sm" style="margin-left:auto" title="Puts the repo back to before this command" onclick="const u=this.textContent==='Undo';toast(u?'The repo is back to before this command':'The command is applied again');this.textContent=u?'Redo':'Undo'">Undo</button></div></div>
         </div></details>
+        <div style="color:var(--muted)">Background work: "Run the tests" completed (exit code 0)</div>
       </div>
       <div class="msg-a" id="askBox" style="max-width:100%;width:100%">${claudeWho}
         <div class="approve question"><div class="approve-h">❓ Claude has a question</div>
@@ -1107,12 +1117,28 @@ function openTask(id){
     <h2>${t.title}</h2>${locked?'<p class="hint">Only your lead changes tasks in this status, so DevHub leaves this one as it is.</p>':''}<div class="props"><span class="muted">Task ID</span><span class="prop-id"><span class="mono">${t.id}</span><button class="prop-copy" aria-label="Copy task ID" title="Copy task ID" onclick="try{navigator.clipboard.writeText('${t.id}')}catch(e){};toast('${t.id} copied')"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4V6a2 2 0 0 1 2-2h9v1"/></svg></button></span><span class="muted">Status</span><span><span class="tag" style="color:${ST[t.st].c}">● ${ST[t.st].n}</span></span><span class="muted">Assignee</span><span>Alex</span><span class="muted">Project</span><span>${PROJECTS[t.p].name}</span><span class="muted">Due</span><span class="${isLate(t)?'overdue':''}">${t.due}</span><span class="muted">Difficulty</span><span>${t.diff}</span></div><button class="btn ghost sm" onclick="const m=this.textContent.startsWith('⌄');this.nextElementSibling.hidden=!m;this.textContent=m?'⌃ Hide empty properties':'⌄ 2 more empty properties'">⌄ 2 more empty properties</button><div class="props" hidden><span class="muted">Reviewer</span><span class="muted">Empty</span><span class="muted">Release</span><span class="muted">Empty</span></div>
     ${locked?'':`<div class="row"><select class="input" aria-label="Project folder" style="width:auto"><option>customer-portal</option><option>api-server</option><option>payment-gw</option><option>internal-tools</option></select><button class="btn primary sm" id="startBtn">${icon('play',12)}Start this task</button></div>
     <p class="hint" style="margin-top:8px">Creates the branch, opens a Claude session with the task and updates the status in Notion</p>`}
+    <figure class="md-img"><button aria-label="View full image: Before and after" onclick="viewImage()">${SHOT}</button><figcaption>Before and after</figcaption></figure>
     <div class="card-h" style="padding-left:0">Comments</div><p><b>Sam</b> <span class="hint">2 h ago</span><br>Please cover the wrong-password case too.</p>${locked?'':'<input class="input" style="width:100%" placeholder="Write a comment" aria-label="Write a comment">'}</div>`;
   el.querySelectorAll('[data-close]').forEach(b=>b.onclick=closeTask);
   if(!locked) document.getElementById('startBtn').onclick=()=>{closeTask();startTask(id);};
 }
+/* A picture of the task: opens whole, a click enlarges it, then it scrolls. */
+const SHOT=`<svg viewBox="0 0 1600 1300" role="img" aria-label="Before and after"><rect width="1600" height="1300" fill="#fff"/>${[0,1].map(r=>[0,1,2,3].map(c=>`<g transform="translate(${40+c*390} ${40+r*620})"><rect width="350" height="580" rx="16" fill="#EEF0F6"/><rect x="24" y="24" width="302" height="44" rx="8" fill="#fff"/>${r||!c?[0,1,2,3,4,5].map(i=>`<circle cx="${75+i%3*100}" cy="${140+(i/3|0)*110}" r="30" fill="#6C5CE7"/>`).join(''):'<text x="175" y="300" text-anchor="middle" font-size="24" fill="#6B7085">No result found</text>'}</g>`).join('')).join('')}</svg>`;
+function viewImage(){
+  closeImage();
+  const el=document.createElement('div'); el.id='imgView'; let z=1;
+  el.innerHTML=`<div class="overlay show" style="z-index:59"></div><div class="img-full" role="dialog" aria-label="Before and after"><div class="img-scroll" tabindex="0">${SHOT}</div><div class="img-bar"><button class="btn ghost sm" aria-label="Smaller">−</button><button class="btn ghost sm num" title="Show the whole picture"></button><button class="btn ghost sm" aria-label="Larger">+</button><button class="btn ghost sm" aria-label="Close">✕</button></div></div>`;
+  document.body.append(el);
+  const box=el.querySelector('.img-scroll'), pic=box.querySelector('svg'), [less,all,more,shut]=el.querySelectorAll('.img-bar button');
+  const fit=Math.min(1,(innerWidth-48)/1600,(innerHeight-80)/1300);
+  const show=n=>{ z=Math.min(Math.max(n,fit),4); pic.style.width=1600*z+'px'; pic.style.height=1300*z+'px'; box.classList.toggle('large',z>fit); all.textContent=Math.round(z*100)+'%'; less.disabled=z<=fit; more.disabled=z>=4; };
+  less.onclick=()=>show(z/1.5); more.onclick=()=>show(z*1.5); all.onclick=()=>show(fit); shut.onclick=closeImage;
+  pic.onclick=()=>show(z>fit?fit:Math.max(1,fit*2)); box.onclick=e=>{ if(e.target===box) closeImage(); };
+  show(fit); box.focus();
+}
+function closeImage(){ const el=document.getElementById('imgView'); if(el) el.remove(); return !!el; }
 function closeTask(){ document.getElementById('drawer').innerHTML=''; }
-document.addEventListener('keydown',e=>{ if(e.key==='Escape') closeTask(); });
+document.addEventListener('keydown',e=>{ if(e.key==='Escape'&&!closeImage()) closeTask(); });
 INIT.tasks = () => {
   renderTasks();
   document.getElementById('taskQ').oninput=e=>{TV.q=e.target.value;renderTasks();};

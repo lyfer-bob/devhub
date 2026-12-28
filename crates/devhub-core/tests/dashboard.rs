@@ -1273,9 +1273,19 @@ async fn the_bot_reports_my_day_once_after_each_working_day() {
     t.c.telegram.stop(&t.c).await;
 }
 
+/// A report Claude refuses to write: nothing goes out until the third try.
+async fn insist(t: &T, now: &str) {
+    use devhub_core::telegram::daily::check;
+    let before = reports(t).await.len();
+    for _ in 0..2 {
+        assert!(check(&t.c, now).await.unwrap_err().contains("Claude"));
+    }
+    assert_eq!(reports(t).await.len(), before);
+    check(&t.c, now).await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_report_holds_coding_in_work_hours_and_named_overtime_only() {
-    use devhub_core::telegram::daily::check;
     let t = team().await;
     let claude = t._d.path().join("claude");
     std::env::set_var("CLAUDE_CONFIG_DIR", &claude);
@@ -1319,12 +1329,12 @@ async fn the_report_holds_coding_in_work_hours_and_named_overtime_only() {
     daily(&t, "en", "2026-11-01 00:00").await;
 
     // Wednesday's own report: its evening is not in it, and the overtime comes with the next one.
-    check(&t.c, "2026-12-04 09:00").await.unwrap();
+    insist(&t, "2026-12-04 09:00").await;
     let wed = reports(&t).await.pop().unwrap();
     assert!(wed.starts_with("📋 Daily report · 02/12/2026") && wed.contains("• wednesday noon"), "{wed}");
     assert!(!wed.contains("overtime") && !wed.contains("for free") && !wed.contains("OT:"), "{wed}");
 
-    check(&t.c, "2026-12-04 17:00").await.unwrap();
+    insist(&t, "2026-12-04 17:00").await;
     let fri = reports(&t).await.pop().unwrap();
     assert!(fri.contains("• friday morning") && !fri.contains("friday night") && !fri.contains("too early"), "{fri}");
     assert!(fri.contains("Shared task\nStatus: In progress\n\nCode edited, not committed yet"), "{fri}");
@@ -1340,6 +1350,8 @@ async fn the_report_holds_coding_in_work_hours_and_named_overtime_only() {
     };
     let (s, v) = put(json!({ "on": true, "time": "23:30", "lang": "en", "from": "08:00", "to": "23:15" })).await;
     assert_eq!((s, v["from"].as_str(), v["to"].as_str()), (200, Some("08:00"), Some("23:15")), "{v}");
+    // The bot's own clock looks once after a change; it must not take one of the tries below.
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
     assert_eq!(call(&t.c, "POST", "/telegram/daily/send", None).await.0, 200);
     let late = reports(&t).await.pop().unwrap();
     for x in ["too early", "friday night", "only at night", "Fix login redirect loop"] {
@@ -1360,10 +1372,10 @@ async fn the_report_holds_coding_in_work_hours_and_named_overtime_only() {
         v[k] = json!(x);
     }
     t.c.db.put_setting("telegram.dailyReport", &v).unwrap();
-    check(&t.c, "2026-12-04 09:00").await.unwrap();
+    insist(&t, "2026-12-04 09:00").await;
     let wed = reports(&t).await.pop().unwrap();
     assert!(wed.contains("OT: 02/12/2026 · 2 h\n\n• wednesday overtime"), "{wed}");
-    check(&t.c, "2026-12-04 21:30").await.unwrap();
+    insist(&t, "2026-12-04 21:30").await;
     let fri = reports(&t).await.pop().unwrap();
     assert!(fri.contains("04/12/2026") && fri.contains("• friday morning") && !fri.contains("wednesday"), "{fri}");
     t.c.telegram.stop(&t.c).await;
@@ -1463,6 +1475,11 @@ async fn the_report_goes_out_without_claude_and_after_telegram_failed() {
     commit(&t, AUTH, "a.ts", "FAIL on purpose", "2026-12-04T10:00:00");
     pair_phone(&t).await;
     daily(&t, "en", "2026-12-04 00:00").await;
+    // Claude is asked again before the commits stand in for its words.
+    for _ in 0..2 {
+        assert!(check(&t.c, "2026-12-04 17:00").await.unwrap_err().contains("Claude"));
+    }
+    assert!(reports(&t).await.is_empty());
     t.c.telegram.stop(&t.c).await;
     assert!(check(&t.c, "2026-12-04 17:00").await.is_err());
     t.c.telegram.start(&t.c).await;

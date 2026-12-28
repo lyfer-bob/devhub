@@ -8,7 +8,6 @@
 //                    {ask, method: 'guard' | 'canUseTool', params}
 //
 // Every tool call is checked by the core (deny rules, approvals); the sidecar decides nothing.
-import { createInterface } from 'node:readline';
 import type {
   CanUseTool,
   EffortLevel,
@@ -19,6 +18,7 @@ import type {
 } from '@anthropic-ai/claude-agent-sdk';
 import type { ClaudePermissionMode } from './modes';
 import type { ClaudeSdk, QueryLike } from './sdk';
+import { fileStore, lines } from './transcript';
 
 type Json = Record<string, unknown>;
 
@@ -320,7 +320,11 @@ async function call(sdk: ClaudeSdk, method: string, p: Json): Promise<unknown> {
     case 'listSessions':
       return sdk.listSessions({ dir, limit: Number(p.limit ?? 200) });
     case 'getSessionMessages':
-      return sdk.getSessionMessages(String(p.sessionId), { dir });
+      return sdk.getSessionMessages(String(p.sessionId), {
+        dir,
+        // A big file, found by the core: read without its pictures.
+        ...(typeof p.file === 'string' ? { sessionStore: fileStore(p.file) } : {}),
+      });
     case 'renameSession':
       return sdk.renameSession(String(p.sessionId), String(p.title), { dir });
     case 'tagSession':
@@ -368,8 +372,7 @@ export async function main() {
   const sdk: ClaudeSdk = process.env.DEVHUB_CLAUDE_FAKE
     ? (await import('./fake-sdk')).createFakeSdk({ seedTerminalSession: true })
     : await (await import('./sdk')).loadRealSdk();
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  rl.on('line', (line) => {
+  const onLine = (line: string) => {
     let msg: Json;
     try {
       msg = JSON.parse(line) as Json;
@@ -389,13 +392,12 @@ export async function main() {
         (result) => out({ id, result: result ?? null }),
         (err: unknown) => out({ id, error: err instanceof Error ? err.message : String(err) }),
       );
-  });
-  // The core went away: stop every run and exit.
-  rl.on('close', () => {
-    for (const r of runs.values()) r.q.close();
-    process.exit(0);
-  });
+  };
   out({ event: 'ready' });
+  for await (const line of lines(process.stdin)) onLine(line);
+  // The core went away: stop every run and exit.
+  for (const r of runs.values()) r.q.close();
+  process.exit(0);
 }
 
 void main();

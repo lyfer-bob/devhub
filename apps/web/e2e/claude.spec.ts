@@ -48,6 +48,10 @@ test('a terminal session shows up, resumes, and an edit waits for approval', asy
   await page.getByRole('listitem').filter({ hasText: 'auth module' }).click();
   const msgs = page.getByTestId('messages');
   await expect(msgs).toContainText('this session started in the terminal');
+  // Background work is one short line of Claude's, not something the user typed.
+  await expect(msgs).toContainText('Background work: "Run the tests" completed (exit code 0)');
+  await expect(msgs).not.toContainText('task-notification');
+  await expect(msgs.locator('.msg-u')).toHaveCount(1);
   // New sessions start in Auto (like Claude Code); Default asks before every change.
   await expect(page.getByRole('radio', { name: 'Auto' })).toBeChecked();
   await page.getByRole('radio', { name: 'Default' }).click();
@@ -397,7 +401,8 @@ test('attach files: pick, paste a picture, drop, remove; .env is refused', async
         const data = new DataTransfer();
         if (name.endsWith('.png')) {
           const c = document.createElement('canvas');
-          c.width = c.height = 40;
+          c.width = 900;
+          c.height = 3000;
           c.getContext('2d')!.fillRect(5, 5, 20, 20);
           const blob = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/png'));
           data.items.add(new File([blob!], name, { type: 'image/png' }));
@@ -430,7 +435,14 @@ test('attach files: pick, paste a picture, drop, remove; .env is refused', async
 
   // A picture opens large, a text file in the viewer.
   await msgs.locator('.msg-u-wrap').getByRole('button', { name: 'image.png' }).click();
-  await expect(page.getByRole('dialog').locator('img')).toBeVisible();
+  const large = page.getByTestId('image-view').getByRole('img');
+  await expect(large).toBeVisible();
+  // Whole and in the middle, like the pictures of a task.
+  const b = (await large.boundingBox())!;
+  const win = page.viewportSize()!;
+  expect(b.y).toBeGreaterThanOrEqual(0);
+  expect(b.y + b.height).toBeLessThanOrEqual(win.height);
+  expect(Math.abs(b.x + b.width / 2 - win.width / 2)).toBeLessThan(2);
   await page.keyboard.press('Escape');
   await msgs.locator('.msg-u-wrap').getByRole('button', { name: 'notes.md' }).click();
   await expect(page.getByTestId('file-view')).toContainText('# hi');

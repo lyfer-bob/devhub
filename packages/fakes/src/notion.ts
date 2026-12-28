@@ -156,6 +156,8 @@ export interface FakeNotion {
   filesBase: string;
   /** Bytes of a page-body image by file name (`null`: not found). */
   file(name: string): { type: string; bytes: Uint8Array } | null;
+  /** Adds a picture to the end of the page of the task with this title, as an upload in Notion does. */
+  addPicture(title: string, name: string, type: string, bytes: Uint8Array): void;
 }
 
 /** Block ids of the images in every fake page body. */
@@ -179,6 +181,9 @@ export function createFakeNotion(
     [FAKE_IDS.sprintsDs]: { title: 'Sprints', schema: sprintsSchema() },
   };
   const limited = new Set<string>();
+  /** Pictures added later: markdown by task title. */
+  const pictures = new Map<string, string>();
+  let pictureBlock = 0x100;
   // Page-body images: a real 1×1 PNG, and an SVG that must never be shown.
   const files: Record<string, { type: string; bytes: Uint8Array }> = {
     'ev.png': {
@@ -461,7 +466,7 @@ export function createFakeNotion(
         return json(200, {
           object: 'page_markdown',
           id: p.id,
-          markdown: `## Background\n- \`${title}\` must be complete — \`lib/modules/demo/controller.dart:57-60\`\n\t- sub-detail **important**\n## Scope\n1. Write the code\n2. Write tests\n## Acceptance Criteria\n- [ ] All tests pass\n- [x] Reviewed\n\n<script>alert(1)</script>\n### Evidence\n${image('Evidence TC-01', 'ev.png', FAKE_IMAGE_BLOCKS.png)}\n${image('svg', 'evil.svg', FAKE_IMAGE_BLOCKS.svg)}\n![tracker](https://tracker.example/pixel.png)`,
+          markdown: `## Background\n- \`${title}\` must be complete — \`lib/modules/demo/controller.dart:57-60\`\n\t- sub-detail **important**\n## Scope\n1. Write the code\n2. Write tests\n## Acceptance Criteria\n- [ ] All tests pass\n- [x] Reviewed\n\n<script>alert(1)</script>\n### Evidence\n${image('Evidence TC-01', 'ev.png', FAKE_IMAGE_BLOCKS.png)}\n${image('svg', 'evil.svg', FAKE_IMAGE_BLOCKS.svg)}\n![tracker](https://tracker.example/pixel.png)${pictures.get(title) ?? ''}`,
           truncated: false,
           unknown_block_ids: [],
         });
@@ -537,6 +542,11 @@ export function createFakeNotion(
       self.filesBase = v;
     },
     file: (name: string) => files[name] ?? null,
+    addPicture(title: string, name: string, type: string, bytes: Uint8Array) {
+      files[name] = { type, bytes };
+      const block = `eeeeeeee-0000-4000-8000-${(++pictureBlock).toString(16).padStart(12, '0')}`;
+      pictures.set(title, `${pictures.get(title) ?? ''}\n${image(name, name, block)}`);
+    },
     /** Adds a page to a data source (tests). */
     addPage: (dsId: string, props: J) => makePage(dsId, props),
     touch(pageId, props) {

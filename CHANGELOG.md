@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.4.1 — 2026-12-28
+
+- **Fixed**: a large picture in a task (or one attached to a Claude message) opened with its lower part
+  out of reach and an empty space on top. It now opens whole, whatever its shape. Click it, or use **+**
+  and **−**, to enlarge; then scroll or drag to look around. **Esc**, **✕** or a click beside it closes.
+- **Fixed**: opening a long Claude session with many pictures left up to 2 GB of memory in use. It now
+  opens faster and gives the memory back at once.
+- **Fixed**: when background work of Claude ended, its raw `<task-notification>` text stood in the chat as
+  if you had typed it. It is one short line now; so is the summary Claude writes when a chat gets long.
+- **Fixed**: a message with a Unicode line separator (U+2028, sometimes in copied text) never reached
+  Claude.
+- **Fixed**: the daily report could arrive with only the commit messages when the computer slept while Claude
+  was writing it. DevHub now waits until the computer stays awake, and asks Claude up to three times before
+  it sends the commits instead.
+
 ## 1.4.0 — 2026-12-26
 
 - **The timesheet follows the sprint points**: 2 points = 8 h. It lists only the tasks that have points,

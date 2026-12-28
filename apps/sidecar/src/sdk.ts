@@ -6,6 +6,7 @@ import type {
   SDKSessionInfo,
   SDKUserMessage,
   SessionMessage,
+  SessionStore,
 } from '@anthropic-ai/claude-agent-sdk';
 import type { ClaudePermissionMode } from './modes';
 
@@ -29,7 +30,10 @@ export type QueryFn = (p: { prompt: AsyncIterable<SDKUserMessage>; options: Opti
 export interface ClaudeSdk {
   query: QueryFn;
   listSessions(o: { dir: string; limit?: number }): Promise<SDKSessionInfo[]>;
-  getSessionMessages(id: string, o: { dir: string }): Promise<SessionMessage[]>;
+  getSessionMessages(
+    id: string,
+    o: { dir: string; sessionStore?: SessionStore },
+  ): Promise<SessionMessage[]>;
   renameSession(id: string, title: string, o: { dir: string }): Promise<void>;
   tagSession(id: string, tag: string | null, o: { dir: string }): Promise<void>;
   forkSession(id: string, o: { dir: string }): Promise<{ sessionId: string }>;

@@ -98,6 +98,8 @@ test('calendar month view: navigate months, open a day', async ({ page }) => {
 
   await page.getByRole('button', { name: 'Next', exact: true }).click();
   await expect(page.getByTestId('cal-title')).not.toHaveText(title!);
+  // Next month's grid can start with the last days of this one; the month after never does.
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
   await expect(month.locator('.mo-cell.today')).toHaveCount(0);
   await page.getByRole('button', { name: 'Today' }).click();
   await expect(page.getByTestId('cal-title')).toHaveText(title!);

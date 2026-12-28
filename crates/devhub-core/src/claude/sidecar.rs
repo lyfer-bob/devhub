@@ -199,6 +199,13 @@ impl Sidecar {
         }
     }
 
+    /// One call in a process of its own, which ends with the answer and takes its memory with it.
+    pub async fn call_once(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+        let one = Self::new(self.cmd.clone());
+        let nothing: Handler = Arc::new(|_| {});
+        one.call(&nothing, method, params, timeout).await
+    }
+
     /// Answers one of the sidecar's questions. A dead sidecar has nobody waiting: ignore.
     pub async fn reply(&self, ask: u64, result: Value) {
         let conn = self.conn.lock().await.clone();

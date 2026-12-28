@@ -43,6 +43,19 @@ pub fn session_files(config: &Path, project_path: &str, sid: &str) -> Vec<PathBu
     vec![]
 }
 
+/// Each line with its number of bytes, one in memory at a time. A line still being written has no
+/// `\n` at its end.
+pub fn each_line(file: impl std::io::Read, mut each: impl FnMut(&str, usize)) -> std::io::Result<()> {
+    use std::io::BufRead;
+    let mut file = std::io::BufReader::with_capacity(1 << 20, file);
+    let mut line = vec![];
+    while file.read_until(b'\n', &mut line)? > 0 {
+        each(&String::from_utf8_lossy(&line), line.len());
+        line.clear();
+    }
+    Ok(())
+}
+
 /// Local days (YYYY-MM-DD) on which a person typed into this transcript. Tool results, meta
 /// entries, sidechains, slash-command echoes and task notifications don't count: those can
 /// arrive by themselves long after the work (e.g. "background command stopped").

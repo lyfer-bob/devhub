@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { t } from '@devhub/shared';
-import * as Dialog from '@radix-ui/react-dialog';
 import { api } from '../../lib/api';
 import { errMsg } from '../claude/util';
+import { ImageView } from './ImageView';
 
 /** Image types the core lets through (it sniffs the bytes; this is a second check). */
 const RASTER = /^image\/(png|jpeg|gif|webp)$/;
@@ -86,21 +86,7 @@ export function NotionImage({
         </div>
       )}
       {alt && <figcaption>{alt}</figcaption>}
-      {url && (
-        <Dialog.Root open={full} onOpenChange={setFull}>
-          <Dialog.Portal>
-            <Dialog.Overlay className="overlay img-overlay" />
-            <Dialog.Content
-              className="img-full"
-              aria-describedby={undefined}
-              onClick={() => setFull(false)}
-            >
-              <Dialog.Title className="sr-only">{label}</Dialog.Title>
-              <img src={url} alt={label} />
-            </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
-      )}
+      {url && <ImageView open={full} onOpenChange={setFull} url={url} label={label} />}
     </figure>
   );
 }

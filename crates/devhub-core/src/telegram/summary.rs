@@ -19,6 +19,11 @@ use crate::Core;
 const KEY: &str = "telegram.sprintSummary";
 /// Fresh data first, but never wait long for it: the summary has a time to keep.
 const REFRESH_MAX: Duration = Duration::from_secs(45);
+/// A sleeping computer wakes for some 20 seconds now and then (macOS "Power Nap"). Claude needs
+/// longer to write the daily report, so it waits until the computer stays awake.
+const AWAKE_MS: i64 = 45_000;
+/// A tick this much late: the computer slept.
+const LATE_MS: i64 = 10_000;
 const RETRY_FIRST_MS: i64 = 60_000;
 const RETRY_MAX_MS: i64 = 30 * 60_000;
 
@@ -157,12 +162,15 @@ pub async fn check(core: &Arc<Core>, now: &str) -> Result<(), String> {
 pub async fn run(core: Arc<Core>, cancel: CancellationToken) {
     let clock = &core.telegram.clock;
     clock.reset();
+    let mut woke = 0;
     loop {
+        let before = now_ms();
         // Short sleeps on purpose: a long one would not notice that the computer slept.
         tokio::select! {
             _ = cancel.cancelled() => return,
             _ = tokio::time::sleep(core.telegram.opts.tick) => {}
         }
+        woke = woke_at(woke, before, core.telegram.opts.tick.as_millis() as i64, now_ms());
         if core.telegram.st(&core).paired_chat_id.is_none() {
             continue;
         }
@@ -175,12 +183,21 @@ pub async fn run(core: Arc<Core>, cancel: CancellationToken) {
             }
         }
         let d = daily::load(&core);
-        if d.on && worth_a_look(&clock.daily, &now, &d.time) {
+        if d.on && now_ms() - woke >= AWAKE_MS && worth_a_look(&clock.daily, &now, &d.time) {
             tokio::select! {
                 _ = cancel.cancelled() => return,
                 r = daily::check(&core, &now) => done(&core, &clock.daily, &now, &d.time, daily::name(), r),
             }
         }
+    }
+}
+
+/// When the computer last woke up, after a tick from `before` to `now`.
+fn woke_at(last: i64, before: i64, tick: i64, now: i64) -> i64 {
+    if now - before > tick + LATE_MS {
+        now
+    } else {
+        last
     }
 }
 
@@ -255,6 +272,13 @@ pub async fn send_now(core: &Arc<Core>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_tick_means_the_computer_slept() {
+        assert_eq!(woke_at(0, 1_000, 15_000, 16_300), 0);
+        assert_eq!(woke_at(0, 1_000, 15_000, 900_000), 900_000);
+        assert_eq!(woke_at(900_000, 900_000, 15_000, 915_000), 900_000);
+    }
 
     #[test]
     fn times() {

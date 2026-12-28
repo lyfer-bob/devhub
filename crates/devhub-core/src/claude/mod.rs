@@ -479,7 +479,16 @@ impl Claude {
     pub(crate) async fn history(&self, core: &Arc<Core>, project_id: i64, sid: &str) -> R<Value> {
         let p = Self::project(core, project_id)?;
         check_session_id(sid)?;
-        let msgs = self.call(core, "getSessionMessages", json!({ "sessionId": sid, "dir": p.path })).await?;
+        let mut params = json!({ "sessionId": sid, "dir": p.path });
+        let file = files::config_dir().and_then(|c| files::session_files(&c, &p.path, sid).into_iter().next());
+        let big = file.filter(|f| f.metadata().is_ok_and(|m| m.len() > BIG_SESSION));
+        let msgs = match big.as_deref().and_then(std::path::Path::to_str) {
+            Some(f) => {
+                params["file"] = json!(f);
+                self.sidecar.call_once("getSessionMessages", params, CALL).await.map_err(sidecar_err)?
+            }
+            None => self.call(core, "getSessionMessages", params).await?,
+        };
         let (items, mut usage) = chat::history_to_chat(msgs.as_array().map(Vec::as_slice).unwrap_or_default());
         usage.cost = core
             .db
@@ -1158,6 +1167,9 @@ impl Claude {
         run_event(r, out);
     }
 }
+
+/// Reading a session file larger than this would leave the sidecar holding hundreds of MB.
+const BIG_SESSION: u64 = 8 * 1024 * 1024;
 
 /// A sidecar nobody has used this long is stopped.
 const SIDECAR_IDLE: std::time::Duration = std::time::Duration::from_secs(5 * 60);

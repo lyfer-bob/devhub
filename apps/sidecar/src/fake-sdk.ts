@@ -102,6 +102,12 @@ export function createFakeSdk(opts: { seedTerminalSession?: boolean } = {}) {
           ],
           usage: { input_tokens: 1200, output_tokens: 80 },
         }),
+        // Claude Code reports background work as user text.
+        entry(id, 'user', {
+          role: 'user',
+          content:
+            '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command "Run the tests" completed (exit code 0)</summary>\n</task-notification>',
+        }),
       ],
     });
   };
@@ -133,7 +139,9 @@ export function createFakeSdk(opts: { seedTerminalSession?: boolean } = {}) {
           cwd: s.dir,
         }));
     },
-    async getSessionMessages(id) {
+    async getSessionMessages(id, { sessionStore }) {
+      const stored = await sessionStore?.load({ projectKey: '', sessionId: id });
+      if (stored) return stored as unknown as SessionMessage[];
       return sessions.get(id)?.entries ?? [];
     },
     async renameSession(id, title) {

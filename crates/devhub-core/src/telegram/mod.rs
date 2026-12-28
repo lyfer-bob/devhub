@@ -108,6 +108,8 @@ pub struct Telegram {
     pub(crate) bot: Mutex<bot::BotState>,
     clock: summary::State,
     daily_ready: Mutex<Option<daily::Ready>>,
+    /// The day being reported, and how often Claude failed to write it.
+    daily_tries: Mutex<(String, u32)>,
 }
 
 /// Outcome of one command, for the audit log.
@@ -140,6 +142,7 @@ impl Telegram {
             bot: Mutex::new(bot::BotState::default()),
             clock: summary::State::default(),
             daily_ready: Mutex::new(None),
+            daily_tries: Mutex::default(),
         }
     }
 
