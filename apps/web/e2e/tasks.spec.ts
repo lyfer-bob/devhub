@@ -149,10 +149,7 @@ async function cornersSeen(picture: Locator) {
   });
 }
 
-test('capture, put it in Notion, open it from the task: whole, in every shape', async ({
-  page,
-  browser,
-}, info) => {
+test('captures of every shape are put in Notion', async ({ page, browser }, info) => {
   // The capture: a real screenshot of a page, taken by the browser.
   const camera = await browser.newPage({ deviceScaleFactor: 1 });
   for (const [i, [name, width, height, type, html]] of CAPTURES.entries()) {
@@ -171,12 +168,16 @@ test('capture, put it in Notion, open it from the task: whole, in every shape', 
     expect(res.ok()).toBe(true);
   }
   await camera.close();
+});
 
-  for (const win of [
-    { width: 1360, height: 860 },
-    { width: 900, height: 600 },
-    { width: 1920, height: 1080 },
-  ]) {
+// One test for each window: every picture opens a fresh page, which is slow on a CI machine.
+for (const win of [
+  { width: 1360, height: 860 },
+  { width: 900, height: 600 },
+  { width: 1920, height: 1080 },
+]) {
+  test(`a capture opens whole from its task in ${win.width}×${win.height}`, async ({ page }) => {
+    test.slow();
     await page.setViewportSize(win);
     for (const [i, [name, w, h]] of CAPTURES.entries()) {
       await page.goto('about:blank');
@@ -207,8 +208,8 @@ test('capture, put it in Notion, open it from the task: whole, in every shape', 
       await expect(page.getByTestId('image-view')).toHaveCount(0);
       await expect(page.getByTestId('task-drawer')).toBeVisible();
     }
-  }
-});
+  });
+}
 
 test('an open picture: enlarge, scroll to every edge, drag, resize the window', async ({
   page,
