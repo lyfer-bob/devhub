@@ -28,8 +28,8 @@ export default function DashboardPage() {
         />
         <span className="muted">
           {t(
-            'Computed from Notion data + activity in the app · never written back to Notion',
-            'คำนวณจากข้อมูล Notion + กิจกรรมในแอป · ไม่เขียนกลับ Notion',
+            'Computed from your Notion tasks and your commits · never written back to Notion',
+            'คำนวณจาก task ใน Notion และ commit ของคุณ · ไม่เขียนกลับ Notion',
           )}
         </span>
       </div>

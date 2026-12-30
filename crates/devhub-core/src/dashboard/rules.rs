@@ -400,66 +400,6 @@ pub fn compute_day(
     }
 }
 
-/// Hours of one day that the points decide on, and the day's activity hours per task.
-pub struct Slot {
-    pub hours: f64,
-    pub activity: HashMap<String, f64>,
-}
-
-/// Lays the hours each task has earned over the days, with as few tasks a day as possible: a task
-/// with a full day's worth gets that whole day (the one it was worked on most), the rest follow
-/// each other in the order they were worked on. Every slot is filled exactly; when the needs add
-/// up to something else (hours typed by hand), they are scaled. Nothing needed: empty.
-pub fn fill_days(needs: &[(String, f64)], slots: &[Slot]) -> Vec<Vec<(String, f64)>> {
-    const EPS: f64 = 1e-6;
-    let (want, room) = (needs.iter().map(|n| n.1).sum::<f64>(), slots.iter().map(|s| s.hours).sum::<f64>());
-    if want <= EPS || room <= EPS {
-        return vec![];
-    }
-    let scale = if (want - room).abs() > EPS { room / want } else { 1.0 };
-    let mut left: Vec<f64> = needs.iter().map(|n| n.1 * scale).collect();
-    let on = |t: usize, s: usize| slots[s].activity.get(&needs[t].0).copied().unwrap_or(0.0);
-    let mut out: Vec<Vec<(String, f64)>> = vec![vec![]; slots.len()];
-    // Whole days first.
-    loop {
-        let mut best: Option<(f64, f64, usize, usize)> = None;
-        for (t, l) in left.iter().enumerate() {
-            for (s, slot) in slots.iter().enumerate().filter(|(s, _)| out[*s].is_empty()) {
-                let c = (on(t, s), *l, t, s);
-                if *l + EPS >= slot.hours && best.is_none_or(|b| (c.0, c.1) > (b.0, b.1)) {
-                    best = Some(c);
-                }
-            }
-        }
-        let Some((_, _, t, s)) = best else { break };
-        out[s].push((needs[t].0.clone(), slots[s].hours));
-        left[t] = (left[t] - slots[s].hours).max(0.0);
-    }
-    // Then the rest, by the middle of the days each task was worked on (no activity: last).
-    let middle = |t: usize| {
-        let all: f64 = (0..slots.len()).map(|s| on(t, s)).sum();
-        if all > 0.0 { (0..slots.len()).map(|s| s as f64 * on(t, s)).sum::<f64>() / all } else { f64::MAX }
-    };
-    let mut order: Vec<(f64, usize)> = (0..needs.len()).map(|t| (middle(t), t)).collect();
-    order.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| needs[a.1].0.cmp(&needs[b.1].0)));
-    let mut rest = order.into_iter().map(|x| x.1).filter(|t| left[*t] > EPS).collect::<Vec<_>>().into_iter().peekable();
-    for (s, slot) in slots.iter().enumerate().filter(|(s, _)| out[*s].is_empty()).collect::<Vec<_>>() {
-        let mut free = slot.hours;
-        while let Some(&t) = rest.peek().filter(|_| free > EPS) {
-            let h = left[t].min(free);
-            out[s].push((needs[t].0.clone(), h));
-            left[t] -= h;
-            free -= h;
-            if left[t] <= EPS {
-                rest.next();
-            }
-        }
-        // Half-hour steps that still add up to the day.
-        out[s] = split_hours(&out[s], slot.hours);
-    }
-    out
-}
-
 /// The same day with these hours on it.
 pub fn with_hours(day: &TsDay, parts: &[(String, f64)], tasks: &HashMap<String, TaskInfo>) -> TsDay {
     let mut records = merge_records(to_records(&day.date, parts, tasks));
@@ -742,24 +682,20 @@ pub fn js_round(n: f64) -> i64 {
     (n + 0.5).floor() as i64
 }
 
-/// No mapped property: estimate from commits and Claude sessions (no data → default).
-pub fn estimate_difficulty(commits: usize, sessions: usize, cfg: &PointsConfig) -> Difficulty {
-    if commits == 0 && sessions == 0 {
+/// No mapped property: estimate from the commits with code (no data → default).
+pub fn estimate_difficulty(commits: usize, cfg: &PointsConfig) -> Difficulty {
+    if commits == 0 {
         return Difficulty {
             value: cfg.default_difficulty,
             source: "default",
             why: crate::i18n::t("No data; using the default", "ไม่มีข้อมูล ใช้ค่าเริ่มต้น").into(),
         };
     }
-    let v = 1
-        + (commits > 3) as i64
-        + (commits > 10) as i64
-        + (sessions > 2) as i64
-        + (sessions > 5) as i64;
+    let v = 1 + (commits > 3) as i64 + (commits > 10) as i64;
     Difficulty {
-        value: v.clamp(1, 5),
+        value: v,
         source: "estimated",
-        why: crate::tr!("Estimated from {commits} commits and {sessions} Claude sessions", "ประเมินจาก {commits} commit และ {sessions} Claude session"),
+        why: crate::tr!("Estimated from {commits} commits", "ประเมินจาก {commits} commit"),
     }
 }
 
@@ -1130,28 +1066,6 @@ mod tests {
     }
 
     #[test]
-    fn points_fill_the_days() {
-        let slot = |hours: f64, a: &[(&str, f64)]| Slot { hours, activity: w(a) };
-        // 2 points are a whole day, and it is the day the task was worked on most.
-        let days = [slot(8.0, &[("a", 1.0), ("b", 7.0)]), slot(8.0, &[("a", 5.0), ("c", 3.0)]), slot(8.0, &[])];
-        let out = fill_days(&sp(&[("a", 8.0), ("b", 6.0), ("c", 10.0)]), &days);
-        assert_eq!(out[1], sp(&[("a", 8.0)]));
-        for (o, s) in out.iter().zip(&days) {
-            assert_eq!(o.iter().map(|x| x.1).sum::<f64>(), s.hours, "{out:?}");
-        }
-        for (id, h) in [("a", 8.0), ("b", 6.0), ("c", 10.0)] {
-            let got: f64 = out.iter().flatten().filter(|x| x.0 == id).map(|x| x.1).sum();
-            assert_eq!(got, h, "{id} {out:?}");
-        }
-        // Half a day, and needs that add up to something else: every day is still full.
-        let days = [slot(8.0, &[]), slot(4.0, &[]), slot(8.0, &[])];
-        let out = fill_days(&sp(&[("a", 1.0), ("b", 7.0), ("c", 5.0)]), &days);
-        assert_eq!(out.iter().map(|d| d.iter().map(|x| x.1).sum::<f64>()).collect::<Vec<_>>(), [8.0, 4.0, 8.0], "{out:?}");
-        assert!(fill_days(&[], &days).is_empty() && fill_days(&sp(&[("a", 0.0)]), &days).is_empty());
-        assert!(fill_days(&sp(&[("a", 8.0)]), &[]).is_empty());
-    }
-
-    #[test]
     fn a_sample_month_adds_up() {
         let mut days = Vec::new();
         for d in 1..=31 {
@@ -1229,10 +1143,10 @@ mod tests {
         assert_eq!(difficulty_from_text("Hard"), Some(4));
         assert_eq!(difficulty_from_text("ง่าย"), Some(2));
         assert_eq!(difficulty_from_text("???"), None);
-        let d = estimate_difficulty(0, 0, &cfg);
+        let d = estimate_difficulty(0, &cfg);
         assert_eq!((d.value, d.source), (3, "default"));
-        let d = estimate_difficulty(12, 3, &cfg);
-        assert_eq!((d.value, d.source), (4, "estimated"));
+        let d = estimate_difficulty(12, &cfg);
+        assert_eq!((d.value, d.source), (3, "estimated"));
         assert_eq!(
             sprint_of("2026-12-04", &cfg),
             Sprint {

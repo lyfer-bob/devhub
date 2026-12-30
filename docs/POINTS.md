@@ -21,8 +21,7 @@ plain-text summary you can copy.
   empty = every task in the sprint). Other statuses (backlog, cancelled, ready to deploy, …) get
   no points.
 - A task from another sprint **never** gets points, even if it shows activity that day.
-  - Example: an old task's idle Claude session logging a "background command stopped"
-    notification must not give it points in the current sprint.
+  - Example: a late fix committed for a task of the last sprint gives it no points in this one.
 - **Only the tasks of one person** (their name in the mapped Assignee property), see section 7.
 - Past sprints do not filter by status, because their tasks have usually moved on to deploy.
 
@@ -60,43 +59,48 @@ that are in the calendar.)
 
 Work done on a Break Down day **never earns points**; that day is worth 0 and nothing from it
 is split. The sprint points page and the copied summary still list **which tasks were
-worked on each Break Down day**: tasks with a commit, a typed Claude prompt or a status change
-that day. A BD that falls on a leave day is listed only if something was done anyway.
+worked on each Break Down day**: tasks with a commit (documents too) or a changed
+task text that day. A BD that falls on a leave day is listed only if something was done anyway.
 
 ## 4. How the points are split between tasks
 
-1. **Per day:** the counted tasks with activity that day (section 5) share that day's points by
-   **activity hours × difficulty**. Activity hours are the day's 8 h split by activity, or the hours
-   typed by hand for that day.
-2. **Leftover:** days so far with no activity on a counted task go into a pool.
-   The pool is shared among the sprint's counted tasks by (hours in the sprint, at least 1) ×
-   difficulty. So **the tasks always add up to the points of the days so far**. A task
-   nobody has worked on yet gets points only from that pool.
+1. **Per day:** the counted tasks worked on that day (section 5) share that day's points by
+   **hours × difficulty**. The hours are the day's 8 h split by the number of commits (and 1 for a
+   changed task text), or the hours typed by hand for that day.
+2. **A working day without any work on a counted task** goes with the tasks of the **next day** that
+   has some in the sprint (work is often committed a day later), else with those of the last one
+   before it. So **the tasks always add up to the points of the days so far**, and a task without
+   work gets none. **Why this many?** names the day it went with.
 3. Steps of **0.25**. Every task gets at least 0.25, and the parts always add up exactly.
 4. Difficulty is 1–5, taken from a mapped Notion property. Otherwise it is estimated from
-   commits and Claude sessions; with no data it defaults to 3.
+   the number of commits; with no data it defaults to 3.
 
 Example day: A 5 h, B 3 h, both difficulty 3 → 15 : 9 → A 1.25 + B 0.75 = 2.
 
-## 5. What counts as activity
+## 5. What counts as work
 
-- Commits on the task branch, status changes, and "in progress" status days.
-- **A commit counts for one task only**, also when later branches were cut from the task's branch and
-  hold it too: the task its subject names first, else the task of the smallest branch that holds it.
-- **Claude sessions: only days on which a person typed a prompt** (read from the transcript).
-  These don't count:
-  - tool results
-  - task notifications such as "background command stopped"
-  - slash-command echoes
-  - meta entries
-  - subagent (sidechain) turns
-- The session file's "last modified" date alone does not count.
-- **Which task a day of a session counts for:**
-  1. A session linked to a task (**Start this task**): that task.
-  2. Else the tasks the user named in it ("do DEV-101"). Work stays with the task named last, also on
-     the next day ("go on"). A task counts when Claude did at least a tenth of what it did for the busiest
-     task of that session and day, so "set DEV-102 to done" on the side is not work on DEV-102.
-  3. With no task named so far: the task branches the session was on that day.
+A task was worked on that day (user rules 2026-12-30) when one of these happened:
+
+- **Code was committed for it**, on its branch. A commit that only changes documents (`.md`, `docs/`)
+  does not count by itself.
+  - **A commit counts for one task only**, also when later branches were cut from the task's branch and
+    hold it too: the task its subject names first, else the task of the smallest branch that holds it.
+- **The text of its Notion page changed**: test results, a new scope, more detail. DevHub reads the
+  edit time of each block.
+  - Edits by the user count, and edits through the Notion integration DevHub is connected with (Claude
+    writes through it). Edits by other people don't.
+  - The text a task is made with (the first hour after the page was made) does not count.
+  - Only the user's own tasks that changed in the last 45 days are read, a few at each scan.
+  - Notion keeps only the first and the last edit of a block. A day in between is known only when DevHub
+    scanned it then.
+
+These **don't count**:
+
+- a changed status or any other property, and comments
+- being in progress
+- Claude sessions, however long. (The daily report still uses them.)
+
+For someone else in the person filter only Notion is known, see section 7.
 
 ## 6. The copyable summary (Dashboard → Sprint points → Copy)
 
@@ -140,9 +144,10 @@ Sprint points can each show another person). It is saved in the app (`personFilt
 | Everyone | Everyone's | The user's: the page says that all tasks share one person's points |
 
 - The tasks still add up to that person's points so far. A task with two assignees counts for both.
-- **Commits, Claude sessions and manual hours on this computer are the user's own**, so they never
-  count for someone else. For them a day is split by the status changes and in-progress days that
-  DevHub saw in Notion; days without any go into the pool (section 4).
+- **Commits, changed task texts and manual hours are the user's own**, so they never count for someone
+  else. For them a day is split by the status changes and in-progress days that DevHub saw in Notion.
+  Days without any go into a pool, shared among the sprint's counted tasks by (hours in the sprint, at
+  least 1) × difficulty.
 - DevHub knows which person is the user from **This is me** (Overview), else from the leave names
   on the Timesheet page, else from the people in the Tasks filter. Until then it shows commits and
   hours for nobody.
@@ -154,23 +159,23 @@ Sprint points can each show another person). It is saved in the app (`personFilt
 The timesheet **follows the points** (user decision 2026-12-26), so both always name the same tasks:
 **2 points = 1 man-day = 8 h**, 1 point = 4 h, 0.25 point = 1 h (`dayPoints` changes the rate).
 
-1. The points of a sprint are worked out first (sections 1 to 4). Only tasks with points get hours;
-   a task that only changed its status, or whose status does not count, gets none.
-2. **A task with a whole day's worth gets that whole day alone**, on the day it was worked on most.
-   Example: DEV-101 has 2 points → one day with DEV-101, 8 h.
-3. The rest fill the other days one after the other, in the order the tasks were worked on, so a day
-   has as few tasks as possible. Every full day is exactly 8 h, half-day leave 4 h.
-4. A task's hours over the sprint = its points × 4. The points page shows the same hours.
+1. The points of a sprint are worked out first (sections 1 to 5). **A day shows exactly the tasks that
+   have points on that day** (user rule 2026-12-30); a task that only changed its status, or whose
+   status does not count, is not there.
+2. A task's hours on a day = its points of that day × 4, in steps of 0.5 h. Example: DEV-101 is the only
+   task with work on Tuesday → 2 points, 8 h.
+3. Every full day is exactly 8 h, half-day leave 4 h. The points page shows the same hours.
 
 What stays as it is:
 
-- **Hours typed by hand.** They count towards their task and the other days take the rest. When that
-  cannot come out even (more hours typed than the task has points), the other days are scaled to stay full.
+- **Hours typed by hand.** That day keeps them, and its points are split by them. Other days don't
+  change.
 - **Overtime reported on a task** stays on that task and day.
 - Leave, holidays, days ahead, and Break Down days. A sprint's first day that is a Break Down day only
-  by the rule in section 3 (not in the calendar) shows its activity.
+  by the rule in section 3 (not in the calendar) shows its work.
 - A sprint without any counted task, and everything while DevHub does not know which person is the
-  user: those days are split by activity alone.
+  user: those days are split by the work of section 5 alone, and a day
+  without any stays empty.
 
 Points of the current sprint change as it goes on, so its earlier days can still change until the sprint
 is over. A past sprint counts its tasks whatever their status (section 2).

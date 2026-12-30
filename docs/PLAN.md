@@ -196,7 +196,7 @@ The person filter (top bar) decides whose points these are; everything on the pa
 Formula (user decision 2026-12-18, replacing the earlier Fibonacci formula):
 
 1. **A day's points**: a full working day (Mon–Fri) = **2 points**, half-day leave = 1, Break Down / leave / holidays / Saturday–Sunday = 0, and reported OT = hours ÷ 4 on top. Without OT a day never adds up to more than 2 points.
-2. **Split between tasks** by that day's hours × difficulty (1–5 from a mapped Notion property; if missing, estimated from commits and Claude sessions; with no data at all, 3), in steps of 0.25, and every task worked that day gets at least 0.25.
+2. **Split between tasks** by that day's hours × difficulty (1–5 from a mapped Notion property; if missing, estimated from the number of commits; with no data at all, 3), in steps of 0.25, and every task worked that day gets at least 0.25.
 3. **A sprint's achievable points** = the sum of its days per rule 1, normally 10 days × 2 − 2 (Break Down, the first day) = 18. **The current sprint shows only its days up to today** (user decision 2026-12-24): Break Down on Monday and today is Thursday → 3 man-days × 2 = 6 points, shown as `6 / 18`. Example sprint 103: 3 days of leave (one of them on the Break Down day) and 2 holidays → 5 days left × 2 = **10 points**.
 
 Example: on one day, A for 5 h at difficulty 3 and B for 3 h at difficulty 3 → weights 15 : 9 → A 1.25 + B 0.75 = 2 points. Every task has a "Why this many?" button that shows the source day by day. The points per day (`dayPoints`) are configurable.
@@ -209,7 +209,7 @@ Rules as given:
 2. Saturday–Sunday are 0 h except days with OT.
 3. Leave days and company holidays are 0 h and show the leave type from Notion (Annual leave, Sick leave, Company holiday, etc.).
 
-**How to know which task was worked on which day:** use the task's date range in Notion (start to finish, or the period it was In progress) together with the activity the app sees that day, such as commits on the task's branch, the task's Claude sessions and status changes. The sprint points are worked out from that activity, and **the hours follow the points** (user decision 2026-12-26; `docs/POINTS.md`, section 8): 2 points = 8 h, a task with 2 points gets a whole day alone, and only tasks with points are listed. The total is exactly 8; allow manual edits in the app (a task is found by typing part of its ID, title or project; stored locally, Notion untouched).
+**How to know which task was worked on which day:** code was committed for it that day, or the text of its Notion page changed (test results, a new scope). A changed status alone and Claude sessions do not count (user rules 2026-12-30; `docs/POINTS.md`, section 5). The sprint points are worked out from that work, and **the hours follow the points** (user decision 2026-12-26; `docs/POINTS.md`, section 8): 2 points = 8 h, and a day lists exactly the tasks with points on that day. The total is exactly 8; allow manual edits in the app (a task is found by typing part of its ID, title or project; stored locally, Notion untouched).
 
 One record:
 

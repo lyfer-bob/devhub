@@ -158,6 +158,8 @@ export interface FakeNotion {
   file(name: string): { type: string; bytes: Uint8Array } | null;
   /** Adds a picture to the end of the page of the task with this title, as an upload in Notion does. */
   addPicture(title: string, name: string, type: string, bytes: Uint8Array): void;
+  /** Someone adds a block to the text of a task. */
+  writeBody(pageId: string, by: string, at: string): void;
 }
 
 /** Block ids of the images in every fake page body. */
@@ -173,6 +175,8 @@ export function createFakeNotion(
   const calls: string[] = [];
   const pages = new Map<string, J>();
   const comments = new Map<string, J[]>();
+  /** Page id → the blocks of its text (tests of who changed it and when). */
+  const bodies = new Map<string, J[]>();
   const sources: Record<string, { title: string; schema: J }> = {
     [FAKE_IDS.tasksDs]: { title: 'Tasks', schema: tasksSchema() },
     [FAKE_IDS.projectsDs]: { title: 'Projects', schema: projectsSchema() },
@@ -480,6 +484,13 @@ export function createFakeNotion(
           return json(200, p);
         }
       }
+      if ((m = path.match(/^blocks\/([^/]+)\/children$/)) && method === 'GET')
+        return json(200, {
+          object: 'list',
+          results: bodies.get(m[1]!) ?? [],
+          has_more: false,
+          next_cursor: null,
+        });
       // Every block is on the first task ("Refactor auth middleware").
       if ((m = path.match(/^blocks\/([^/]+)$/)) && method === 'GET') {
         if (!Object.values(FAKE_IMAGE_BLOCKS).includes(m[1]! as never))
@@ -546,6 +557,24 @@ export function createFakeNotion(
       files[name] = { type, bytes };
       const block = `eeeeeeee-0000-4000-8000-${(++pictureBlock).toString(16).padStart(12, '0')}`;
       pictures.set(title, `${pictures.get(title) ?? ''}\n${image(name, name, block)}`);
+    },
+    writeBody(pageId: string, by: string, at: string) {
+      const p = pages.get(pageId);
+      if (!p) return;
+      const user = { object: 'user', id: by };
+      const block = {
+        object: 'block',
+        id: newId(),
+        type: 'paragraph',
+        has_children: false,
+        created_time: at,
+        created_by: user,
+        last_edited_time: at,
+        last_edited_by: user,
+      };
+      bodies.set(pageId, [...(bodies.get(pageId) ?? []), block]);
+      const now = tick();
+      p.last_edited_time = at > now ? at : now;
     },
     /** Adds a page to a data source (tests). */
     addPage: (dsId: string, props: J) => makePage(dsId, props),

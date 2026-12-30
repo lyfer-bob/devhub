@@ -601,6 +601,43 @@ impl Notion {
         Ok(json!({ "markdown": md, "truncated": r["truncated"].as_bool().unwrap_or(false) }))
     }
 
+    /// The id Notion shows as the editor of what the connected integration writes.
+    pub(crate) async fn bot_id(&self, core: &Core) -> R<String> {
+        let me = self.call(core, Method::GET, "/v1/users/me", None).await?;
+        Ok(me["id"].as_str().unwrap_or("").to_string())
+    }
+
+    /// When the page was made, and who wrote its blocks and when: (user id, ISO time). Notion keeps
+    /// the first and the last edit of a block only. Reads; changes nothing.
+    pub(crate) async fn body_edits(&self, core: &Core, page_id: &str) -> R<(String, Vec<(String, String)>)> {
+        check_id(page_id)?;
+        let page = self.call(core, Method::GET, &format!("/v1/pages/{page_id}"), None).await?;
+        let made = page["created_time"].as_str().unwrap_or("").to_string();
+        let mut out = vec![];
+        let mut todo = vec![(page_id.to_string(), String::new())]; // (parent block, cursor)
+        // A long page is read as far as this many requests.
+        for _ in 0..10 {
+            let Some((id, cursor)) = todo.pop() else { break };
+            let from = if cursor.is_empty() { String::new() } else { format!("&start_cursor={cursor}") };
+            let r = self.call(core, Method::GET, &format!("/v1/blocks/{id}/children?page_size=100{from}"), None).await?;
+            for b in r["results"].as_array().into_iter().flatten() {
+                for (by, at) in [("created_by", "created_time"), ("last_edited_by", "last_edited_time")] {
+                    if let (Some(by), Some(at)) = (b[by]["id"].as_str(), b[at].as_str()) {
+                        out.push((by.to_string(), at.to_string()));
+                    }
+                }
+                let own_page = matches!(b["type"].as_str(), Some("child_page" | "child_database"));
+                if let (Some(id), Some(true), false) = (b["id"].as_str(), b["has_children"].as_bool(), own_page) {
+                    todo.insert(0, (check_id(id)?.to_string(), String::new()));
+                }
+            }
+            if let (Some(true), Some(next)) = (r["has_more"].as_bool(), r["next_cursor"].as_str()) {
+                todo.push((id, crate::api::resolve::encode_component(next)));
+            }
+        }
+        Ok((made, out))
+    }
+
     /// One image of a page body. If the page has no such image yet (or the signed link expired),
     /// re-read the markdown once for fresh links.
     async fn image(&self, core: &Core, page_id: &str, block: &str) -> R<Response> {

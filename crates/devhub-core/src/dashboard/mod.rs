@@ -602,7 +602,7 @@ fn read_prompt_days<C: std::ops::Deref<Target = rusqlite::Connection>>(db: impl 
     Some(days)
 }
 
-/// App only: scan commits and Claude sessions shortly after start and every 5 minutes, then
+/// App only: scan commits, task texts and Claude sessions shortly after start and every 5 minutes, then
 /// tell the UI to refetch. Pages then answer from what is already in SQLite instead of waiting
 /// for git and the transcripts (seconds on a first open).
 pub fn start_background(core: &std::sync::Arc<Core>) {
@@ -621,7 +621,74 @@ pub fn start_background(core: &std::sync::Arc<Core>) {
     });
 }
 
-/// Commits on task branches and Claude sessions of tasks (cached for 5 minutes).
+/// Settings key: page id → its last edit when its text was read.
+const BODY_SEEN_KEY: &str = "dashboard.bodySeen";
+/// Tasks changed longer ago than this are not read: the current and the last sprint are enough.
+const BODY_DAYS: i64 = 45;
+/// Notion takes about 3 requests a second, so one scan reads for this long; the next one goes on.
+const BODY_TIME: Duration = Duration::from_secs(8);
+
+/// Days the user (or Claude, through the connected integration) changed the text of one of the
+/// user's tasks: test results, a new scope. Notion dates each block, so a change of the status or
+/// another property alone is never one of them. The text a task is first made with is no work on it.
+async fn scan_bodies(core: &Core, b: &Board) -> R<()> {
+    let Some(mine) = my_task_ids(core, b) else {
+        return Ok(());
+    };
+    let since = dates::plus_ms(now_local().timestamp(), -BODY_DAYS * 86_400_000);
+    let mut seen: HashMap<String, String> = core
+        .db
+        .setting(BODY_SEEN_KEY)?
+        .and_then(|v| serde_json::from_value(v).ok())
+        .unwrap_or_default();
+    let mut tasks: Vec<&Task> = b
+        .tasks
+        .iter()
+        .filter(|t| mine.contains(&t.id) && dates::parse_instant(&t.last_edited).is_some_and(|at| at >= since))
+        .collect();
+    seen.retain(|id, _| tasks.iter().any(|t| t.id == *id));
+    tasks.retain(|t| seen.get(&t.id) != Some(&t.last_edited));
+    tasks.sort_by(|a, b| b.last_edited.cmp(&a.last_edited));
+    if tasks.is_empty() {
+        return Ok(());
+    }
+    let mut me = my_notion_ids(core, b);
+    me.insert(core.notion.bot_id(core).await?);
+    let start = Instant::now();
+    let mut failed = 0;
+    for t in tasks {
+        if start.elapsed() > BODY_TIME {
+            break;
+        }
+        let (made, edits) = match core.notion.body_edits(core, &t.id).await {
+            Ok(r) => r,
+            // One page that cannot be read does not keep the others from being read.
+            Err(_) if failed < 2 => {
+                failed += 1;
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let Some(made) = dates::parse_instant(&made) else {
+            continue;
+        };
+        let first = dates::plus_ms(made, 3_600_000);
+        let days: HashSet<String> = edits
+            .iter()
+            .filter(|(by, _)| me.contains(by))
+            .filter_map(|(_, at)| dates::parse_instant(at))
+            .filter(|at| *at > first)
+            .map(dates::day_of)
+            .collect();
+        // Kept for good: a later edit of the same block hides the earlier day in Notion.
+        log_all(&core.db.conn(), "detail", days.iter().map(|d| (d.as_str(), t.id.as_str(), "body")))?;
+        seen.insert(t.id.clone(), t.last_edited.clone());
+        core.db.put_setting(BODY_SEEN_KEY, &json!(seen))?;
+    }
+    Ok(())
+}
+
+/// Commits on task branches, Claude sessions and changed texts of tasks (cached for 5 minutes).
 pub async fn scan(core: &Core, force: bool) -> R<()> {
     let mut last = core.dashboard.last_scan.lock().await;
     if !force && last.is_some_and(|t| t.elapsed() < SCAN_EVERY) {
@@ -664,6 +731,7 @@ async fn do_scan(core: &Core) -> R<()> {
     let since_iso = since.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     // Only the user's own commits: author name (git user.name) or email (user.email) must match.
     let mut found: HashSet<(String, String, String)> = HashSet::new(); // (date, page id, sha)
+    let mut found_docs = HashSet::new(); // the same for commits without code
     for dir in folders(core) {
         let p = std::path::Path::new(&dir);
         if !p.join(".git").exists() {
@@ -740,9 +808,11 @@ async fn do_scan(core: &Core) -> R<()> {
                     c.2.push((size, page.clone()));
                 }
             }
+            let code = with_code(p, held.keys().map(String::as_str)).await?;
             for (sha, (day, subject, on)) in held {
                 if let Some(page) = commit_task(&id_of, &subject, on) {
-                    found.insert((day, page, sha));
+                    let list = if code.contains(&sha) { &mut found } else { &mut found_docs };
+                    list.insert((day, page, sha));
                 }
             }
             Ok(())
@@ -754,18 +824,16 @@ async fn do_scan(core: &Core) -> R<()> {
     let since_day = dates::day_of(since);
     {
         let c = core.db.conn();
-        log_all(&c, "commit", found.iter().map(|(d, p, sha)| (d.as_str(), p.as_str(), sha.as_str())))?;
-        let old: Vec<(i64, String, String, String)> = c
-            .prepare(
-                "SELECT id, date, page_id, ref FROM activity WHERE kind = 'commit' AND date >= ?1",
-            )?
-            .query_map([&since_day], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
-            })?
-            .collect::<Result<_, _>>()?;
-        for (id, date, page, r) in old {
-            if !found.contains(&(date, page, r)) {
-                c.execute("DELETE FROM activity WHERE id = ?1", [id])?;
+        for (kind, found) in [("commit", &found), ("doc", &found_docs)] {
+            log_all(&c, kind, found.iter().map(|(d, p, sha)| (d.as_str(), p.as_str(), sha.as_str())))?;
+            let old: Vec<(i64, String, String, String)> = c
+                .prepare("SELECT id, date, page_id, ref FROM activity WHERE kind = ?1 AND date >= ?2")?
+                .query_map([kind, &since_day], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<Result<_, _>>()?;
+            for (id, date, page, r) in old {
+                if !found.contains(&(date, page, r)) {
+                    c.execute("DELETE FROM activity WHERE id = ?1", [id])?;
+                }
             }
         }
     }
@@ -822,6 +890,9 @@ async fn do_scan(core: &Core) -> R<()> {
                 log(core, &d, &page, "session", sid)?;
             }
         }
+    }
+    if let Err(e) = scan_bodies(core, &b).await {
+        eprintln!("[dashboard] task texts: {}", e.1); // offline: the next scan reads them
     }
     Ok(())
 }
@@ -1214,33 +1285,21 @@ struct Days {
     days: Vec<TsDay>,
     board: std::sync::Arc<Board>,
     who: Who,
-    /// Commits and Claude sessions that count: (date, task page, kind, ref).
-    marks: Vec<(String, String, String, String)>,
+    /// The user's work: (date, task page, a commit with code; else the task's text was changed).
+    marks: Vec<(String, String, bool)>,
     tasks: IndexMap<String, TaskInfo>,
     notion: NotionDays,
     cal: CalDays,
 }
 
 impl Days {
-    /// Per task, from `from` to `to`: commits, distinct Claude sessions.
-    fn counts(&self, from: &str, to: &str) -> HashMap<&str, (usize, HashSet<&str>)> {
-        let mut out: HashMap<&str, (usize, HashSet<&str>)> = HashMap::new();
-        for (_, page, kind, r) in self.marks.iter().filter(|m| m.0.as_str() >= from && m.0.as_str() <= to) {
-            let c = out.entry(page).or_default();
-            if kind == "commit" {
-                c.0 += 1;
-            } else {
-                c.1.insert(r);
-            }
+    /// Commits with code per task, from `from` to `to`.
+    fn counts(&self, from: &str, to: &str) -> HashMap<&str, usize> {
+        let mut out: HashMap<&str, usize> = HashMap::new();
+        for (_, page, _) in self.marks.iter().filter(|m| m.2 && m.0.as_str() >= from && m.0.as_str() <= to) {
+            *out.entry(page).or_default() += 1;
         }
         out
-    }
-}
-
-fn weight(kind: &str) -> f64 {
-    match kind {
-        "session" => 2.0,
-        _ => 1.0, // commit, status, active
     }
 }
 
@@ -1265,43 +1324,40 @@ async fn days(core: &Core, from: &str, to: &str, pick: &Pick) -> R<Days> {
     let who = Who::new(core, &b, pick);
     let projects = load_projects(core, &b).await;
     let tasks = task_infos(&b, &projects);
-    let rows: Vec<(String, String, String, String)> = {
+    let rows: Vec<(String, String, String)> = {
         let c = core.db.conn();
         let mut st = c.prepare(
-            "SELECT date, page_id, kind, ref FROM activity WHERE date >= ?1 AND date <= ?2",
+            "SELECT date, page_id, kind FROM activity WHERE date >= ?1 AND date <= ?2",
         )?;
         let rows = st
             .query_map([from, to], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })?
             .collect::<Result<_, _>>()?;
         rows
     };
     let mut weights: HashMap<String, HashMap<String, f64>> = HashMap::new();
     let mut marks = Vec::new();
-    // Status / in-progress marks count only for the user's own tasks; commits (by the user's git
-    // identity) and sessions always count.
+    // Status / in-progress marks count only for that person's own tasks.
     let mine = match &who.tasks {
         Some(t) if who.person.is_some() => Some(t.clone()),
         _ => my_task_ids(core, &b),
     };
-    for (date, page, kind, r) in rows {
+    for (date, page, kind) in rows {
         if !tasks.contains_key(&page) {
             continue;
         }
-        let from_status = matches!(kind.as_str(), "status" | "active");
-        // Another person: only what Notion shows of their tasks. The user: never the others' marks.
-        let known = if who.own { !kind.starts_with("their-") } else { from_status || kind.starts_with("their-") };
-        if !known || ((from_status || !who.own) && mine.as_ref().is_some_and(|m| !m.contains(&page))) {
+        // The user: code committed that day, or the task's text changed in Notion (docs/POINTS.md,
+        // section 5). Another person: what Notion shows of their tasks, because their commits
+        // are not known here.
+        let marks_of = |k: &str| matches!(k.strip_prefix("their-").unwrap_or(k), "status" | "active");
+        let known = if who.own { kind == "commit" || kind == "detail" } else { marks_of(&kind) };
+        if !known || (!who.own && mine.as_ref().is_some_and(|m| !m.contains(&page))) {
             continue;
         }
-        *weights
-            .entry(date.clone())
-            .or_default()
-            .entry(page.clone())
-            .or_default() += weight(&kind);
-        if matches!(kind.as_str(), "commit" | "session") {
-            marks.push((date, page, kind, r));
+        *weights.entry(date.clone()).or_default().entry(page.clone()).or_default() += 1.0;
+        if who.own {
+            marks.push((date, page, kind == "commit"));
         }
     }
     let mut notion = notion_days(core, &b, &who).await;
@@ -1403,7 +1459,7 @@ async fn timesheet(core: &Core, month: &str, pick: &Pick) -> R<Timesheet> {
                 let of_sprint = |x: &&TsDay| x.date >= s.start && x.date <= s.end;
                 let sprint_days: Vec<TsDay> = scored.iter().filter(of_sprint).cloned().collect();
                 let score = score(&d, &sprint_days, &d.counts(&since, &s.end), &cfg, from_notion);
-                for day in follow_points(&d, &sprint_days, &score, s.number, &cfg) {
+                for day in follow_points(&d, &sprint_days, &score, &cfg) {
                     if let Some(x) = list.iter_mut().find(|x| x.date == day.date) {
                         *x = day;
                     }
@@ -1715,6 +1771,26 @@ fn is_doc(path: &str) -> bool {
     }
 }
 
+/// Which of these commits of one repo have code in them.
+async fn with_code<'a>(repo: &std::path::Path, shas: impl Iterator<Item = &'a str>) -> Result<HashSet<String>, crate::git::exec::GitError> {
+    let list: Vec<&str> = shas.collect();
+    let mut out = HashSet::new();
+    for some in list.chunks(200) {
+        let mut args = vec!["log", "--no-walk", "--name-only", "--format=%x1e%H"];
+        args.extend(some);
+        args.push("--");
+        let text = crate::git::exec::run(repo, &args).await?;
+        for c in text.split('\u{1e}') {
+            let mut lines = c.lines();
+            let Some(sha) = lines.next() else { continue };
+            if lines.any(|l| !l.trim().is_empty() && !is_doc(l)) {
+                out.insert(sha.trim().to_string());
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The coding on `keys` (day, task): commits from git, edits from the session transcripts.
 async fn coded(core: &Core, board: &Board, keys: &HashSet<(String, String)>) -> Result<HashMap<(String, String), Vec<Coded>>, String> {
     let from = keys.iter().map(|k| k.0.as_str()).min().unwrap_or("9999").to_string();
@@ -1970,6 +2046,8 @@ struct Score<'a> {
     acc: HashMap<(i64, &'a str), Acc>,
     caps: HashMap<i64, Cap>,
     diffs: HashMap<&'a str, Difficulty>,
+    /// The points of each day so far, per task.
+    by_day: HashMap<String, Vec<(&'a str, f64)>>,
 }
 
 fn difficulty_meta(b: &Board) -> Option<&PropertyMeta> {
@@ -1979,7 +2057,7 @@ fn difficulty_meta(b: &Board) -> Option<&PropertyMeta> {
 
 /// The points of docs/POINTS.md, sections 2 to 4. `list`: the days of whole sprints, with their Break
 /// Down days; `marks`: what the difficulty is estimated from (`Days::counts`).
-fn score<'a>(d: &'a Days, list: &[TsDay], marks: &HashMap<&str, (usize, HashSet<&str>)>, cfg: &PointsConfig, from_notion: bool) -> Score<'a> {
+fn score<'a>(d: &'a Days, list: &[TsDay], marks: &HashMap<&str, usize>, cfg: &PointsConfig, from_notion: bool) -> Score<'a> {
     let today = crate::local_today();
     let current = sprint_of(&today, cfg).number;
     let m = &d.board.mapping;
@@ -1999,11 +2077,7 @@ fn score<'a>(d: &'a Days, list: &[TsDay], marks: &HashMap<&str, (usize, HashSet<
                 };
             }
         }
-        let (commits, sessions) = marks
-            .get(t.id.as_str())
-            .map(|c| (c.0, c.1.len()))
-            .unwrap_or((0, 0));
-        estimate_difficulty(commits, sessions, cfg)
+        estimate_difficulty(marks.get(t.id.as_str()).copied().unwrap_or(0), cfg)
     };
     let by_id: HashMap<&'a str, &'a Task> = d.board.tasks.iter().map(|t| (t.id.as_str(), t)).collect();
 
@@ -2049,7 +2123,42 @@ fn score<'a>(d: &'a Days, list: &[TsDay], marks: &HashMap<&str, (usize, HashSet<
     // split between the day's tasks, so one day never goes over without reported OT.
     let mut acc: HashMap<(i64, &'a str), Acc> = HashMap::new();
     let mut caps: HashMap<i64, Cap> = HashMap::new();
-    for day in list {
+    let mut by_day: HashMap<String, Vec<(&'a str, f64)>> = HashMap::new();
+    // The counted tasks with hours, per day.
+    let worked: Vec<IndexMap<&'a str, f64>> = list
+        .iter()
+        .map(|day| {
+            let sprint = sprint_of(&day.date, cfg).number;
+            let mut hours: IndexMap<&'a str, f64> = IndexMap::new();
+            for r in day.records.iter().filter(|r| r.man_hour > 0.0 && day.date <= today) {
+                if let Some((&p, t)) = r.page_id.as_deref().and_then(|p| by_id.get_key_value(p)) {
+                    if counts(t, sprint) {
+                        *hours.entry(p).or_default() += r.man_hour;
+                    }
+                }
+            }
+            hours
+        })
+        .collect();
+    // Of the user's days, only the tasks worked on that day, or typed by hand: a task with
+    // just reported overtime has its overtime, not the rest of the day.
+    let marked: HashSet<(&str, &str)> = d.marks.iter().map(|m| (m.0.as_str(), m.1.as_str())).collect();
+    let coded: Vec<IndexMap<&'a str, f64>> = list
+        .iter()
+        .zip(&worked)
+        .map(|(day, hours)| {
+            let keep = |p: &str| !d.who.own || day.overridden || marked.contains(&(day.date.as_str(), p));
+            hours.iter().filter(|x| keep(x.0)).map(|(p, h)| (*p, *h)).collect()
+        })
+        .collect();
+    // A working day of the user without any led to the next work of the sprint: it goes to those
+    // tasks, else to the ones of the last day with work.
+    let nearest = |i: usize| -> Option<usize> {
+        let n = sprint_of(&list[i].date, cfg).number;
+        let ok = |j: &usize| !coded[*j].is_empty() && sprint_of(&list[*j].date, cfg).number == n;
+        (i + 1..list.len()).find(ok).or_else(|| (0..i).rev().find(ok))
+    };
+    for (i, day) in list.iter().enumerate() {
         let sprint = sprint_of(&day.date, cfg).number;
         let (normal, ot) = day_capacity(day, cfg);
         let c = caps.entry(sprint).or_default();
@@ -2073,14 +2182,22 @@ fn score<'a>(d: &'a Days, list: &[TsDay], marks: &HashMap<&str, (usize, HashSet<
         if normal > 0.0 {
             if day.kind == "half" { c.half_so_far += 1 } else { c.days_so_far += 1 }
         }
-        // The day is worth what it can hold (2, half day 1, + OT); the counted tasks that have
-        // hours that day share it. Otherwise it goes to the sprint's pool (below).
-        let budget = normal + ot;
-        let mut hours: IndexMap<&'a str, f64> = IndexMap::new();
-        for r in &day.records {
-            if let Some((&p, t)) = r.page_id.as_deref().and_then(|p| by_id.get_key_value(p)) {
-                if r.man_hour > 0.0 && counts(t, sprint) {
-                    *hours.entry(p).or_default() += r.man_hour;
+        // The day is worth what it can hold (2, half day 1, + OT); its counted tasks share it. For
+        // someone else, a day without any goes to the sprint's pool (below).
+        let mut budget = normal + ot;
+        let mut hours = worked[i].clone();
+        let mut near = None;
+        if d.who.own && budget > 0.0 && coded[i].is_empty() && (normal > 0.0 || hours.is_empty()) {
+            near = nearest(i);
+            match near {
+                Some(j) => {
+                    for (p, h) in &coded[j] {
+                        *hours.entry(p).or_default() += h;
+                    }
+                }
+                None => {
+                    c.unassigned += normal;
+                    budget = ot;
                 }
             }
         }
@@ -2096,11 +2213,20 @@ fn score<'a>(d: &'a Days, list: &[TsDay], marks: &HashMap<&str, (usize, HashSet<
         let parts = split_points(budget, &weights);
         let jn = crate::export::js_num;
         let date = parse_day(&day.date).map(|t| t.strftime("%d/%m").to_string()).unwrap_or_default();
+        by_day.insert(day.date.clone(), hours.keys().copied().zip(parts.iter().copied()).filter(|x| x.1 > 0.0).collect());
+        let near = near.and_then(|j| Some((j, parse_day(&list[j].date)?.strftime("%d/%m").to_string())));
         for (((p, h), w), pts) in hours.iter().zip(&weights).zip(&parts) {
             let a = acc.entry((sprint, p)).or_default();
             a.hours += h;
             a.points += pts;
-            a.why.push(if hours.len() == 1 {
+            a.why.push(if let Some((_, near)) = near.as_ref().filter(|n| coded[n.0].contains_key(p)) {
+                crate::tr!(
+                    "{date}: no work of a task that day, so it goes with the work of {near} → {} of the day's {} points",
+                    "{date}: ไม่มีงานของ task ในวันนั้น จึงนับไปกับงานของวันที่ {near} → {} จาก {} point ของวัน",
+                    jn(*pts),
+                    jn(budget)
+                )
+            } else if hours.len() == 1 {
                 crate::tr!("{date}: the only task with work that day ({} h) → {} points", "{date}: งานเดียวที่มีงานในวันนั้น ({} ชม.) → {} point", jn(*h), jn(*pts))
             } else {
                 crate::tr!(
@@ -2116,14 +2242,15 @@ fn score<'a>(d: &'a Days, list: &[TsDay], marks: &HashMap<&str, (usize, HashSet<
             });
         }
     }
-    // The pool (days so far without hours on a counted task) goes to the sprint's counted tasks by
-    // hours × difficulty over the whole sprint, so the sprint adds up to its days so far. Counted tasks: Notion's sprint members (status filter for the current one),
-    // else the ones with hours in it.
+    // Someone else's work is known from Notion only. Their pool (days so far without a sign of a
+    // counted task) goes to the sprint's counted tasks by hours × difficulty over the whole sprint,
+    // so the sprint adds up to its days so far. Counted tasks: Notion's sprint members (status
+    // filter for the current one), else the ones with hours in it.
     let jn = crate::export::js_num;
     let numbers: Vec<i64> = caps.keys().copied().collect();
     for n in numbers {
         let pool = caps[&n].unassigned;
-        if pool <= 0.0 {
+        if pool <= 0.0 || d.who.own {
             continue;
         }
         let mut members: Vec<&'a str> = if from_notion && sprint_prop.is_some() {
@@ -2161,62 +2288,34 @@ fn score<'a>(d: &'a Days, list: &[TsDay], marks: &HashMap<&str, (usize, HashSet<
         }
         caps.get_mut(&n).unwrap().unassigned = 0.0;
     }
-    Score { acc, caps, diffs }
+    Score { acc, caps, diffs, by_day }
 }
 
-/// The days of one sprint with the hours its points stand for: 2 points = 8 h (docs/POINTS.md,
-/// section 8). Returns only the days that change: hours typed by hand, days off, Break Down days
-/// and days ahead stay as they are.
-fn follow_points(d: &Days, list: &[TsDay], score: &Score, sprint: i64, cfg: &PointsConfig) -> Vec<TsDay> {
-    let today = crate::local_today();
-    let mut needs: BTreeMap<&str, f64> = score
-        .acc
-        .iter()
-        .filter(|((n, _), _)| *n == sprint)
-        .map(|((_, p), a)| (*p, a.points * DAY_HOURS / cfg.day_points))
-        .collect();
-    let mut open: Vec<(&TsDay, Option<(String, f64)>)> = vec![];
-    let mut slots: Vec<Slot> = vec![];
-    for day in list.iter().filter(|x| x.date <= today && x.overridden) {
-        for r in &day.records {
-            if let Some(h) = r.page_id.as_deref().and_then(|p| needs.get_mut(p)) {
-                *h = (*h - r.man_hour).max(0.0);
+/// The days of one sprint with the hours their points stand for: 2 points = 8 h (docs/POINTS.md,
+/// section 8). Returns only the days that change: hours typed by hand, days off, Break Down days,
+/// days ahead and days without points stay as they are.
+fn follow_points(d: &Days, list: &[TsDay], score: &Score, cfg: &PointsConfig) -> Vec<TsDay> {
+    list.iter()
+        .filter(|x| !x.overridden)
+        .filter_map(|day| {
+            let normal = match day.kind {
+                "work" | "empty" => DEFAULT_RULES.day_hours,
+                "half" => DEFAULT_RULES.half_day_hours,
+                "ot" => 0.0,
+                _ => return None,
+            };
+            let mut parts: Vec<(String, f64)> =
+                score.by_day.get(&day.date)?.iter().map(|(p, pts)| (p.to_string(), pts * DAY_HOURS / cfg.day_points)).collect();
+            // Overtime reported on a task stays on that task.
+            let named = d.notion.ot.get(&day.date).and_then(|o| o.page_id.clone()).filter(|_| day.ot_hours > 0.0);
+            for x in parts.iter_mut().filter(|x| Some(&x.0) == named.as_ref()) {
+                x.1 = (x.1 - day.ot_hours).max(0.0);
             }
-        }
-    }
-    for day in list.iter().filter(|x| x.date <= today && !x.overridden) {
-        let normal = match day.kind {
-            "work" | "empty" => DEFAULT_RULES.day_hours,
-            "half" => DEFAULT_RULES.half_day_hours,
-            "ot" => 0.0,
-            _ => continue,
-        };
-        // Overtime reported on a task stays on that task.
-        let named = d.notion.ot.get(&day.date).and_then(|o| o.page_id.clone()).filter(|_| day.ot_hours > 0.0);
-        let hours = normal + if named.is_none() { day.ot_hours } else { 0.0 };
-        if let Some(h) = named.as_deref().and_then(|p| needs.get_mut(p)) {
-            *h = (*h - day.ot_hours).max(0.0);
-        }
-        if hours <= 0.0 {
-            continue;
-        }
-        let activity = day.records.iter().filter_map(|r| Some((r.page_id.clone()?, r.man_hour))).collect();
-        slots.push(Slot { hours, activity });
-        open.push((day, named.map(|p| (p, day.ot_hours))));
-    }
-    let needs: Vec<(String, f64)> = needs.into_iter().map(|(p, h)| (p.to_string(), h)).collect();
-    let info: HashMap<String, TaskInfo> = needs
-        .iter()
-        .map(|n| &n.0)
-        .chain(open.iter().filter_map(|o| o.1.as_ref().map(|x| &x.0)))
-        .filter_map(|p| Some((p.clone(), d.tasks.get(p)?.clone())))
-        .collect();
-    let filled = fill_days(&needs, &slots);
-    open.into_iter()
-        .zip(filled)
-        .map(|((day, ot), mut parts)| {
-            parts.extend(ot);
-            with_hours(day, &parts, &info)
+            // Half-hour steps that add up to the day.
+            let mut parts = split_hours(&parts, normal + if named.is_none() { day.ot_hours } else { 0.0 });
+            parts.extend(named.map(|p| (p, day.ot_hours)));
+            let info = parts.iter().filter_map(|x| Some((x.0.clone(), d.tasks.get(&x.0)?.clone()))).collect();
+            Some(with_hours(day, &parts, &info))
         })
         .collect()
 }
@@ -2234,7 +2333,7 @@ async fn points(core: &Core, offset: i64, pick: &Pick) -> R<Value> {
     // The hours each task has on the timesheet: they follow from the points.
     let in_target = |x: &&TsDay| x.date >= target.start && x.date <= target.end;
     let mut sheet: Vec<TsDay> = d.days.iter().filter(in_target).cloned().collect();
-    for day in follow_points(&d, &sheet, &score, target.number, &cfg) {
+    for day in follow_points(&d, &sheet, &score, &cfg) {
         if let Some(x) = sheet.iter_mut().find(|x| x.date == day.date) {
             *x = day;
         }
@@ -2247,7 +2346,7 @@ async fn points(core: &Core, offset: i64, pick: &Pick) -> R<Value> {
             e.1 += 1;
         }
     }
-    let Score { acc, caps, diffs } = score;
+    let Score { acc, caps, diffs, .. } = score;
     let by_id: HashMap<&str, &Task> = d.board.tasks.iter().map(|t| (t.id.as_str(), t)).collect();
     let diff_meta = difficulty_meta(&d.board);
     let cap_json = |n: i64| {
@@ -2305,7 +2404,7 @@ async fn points(core: &Core, offset: i64, pick: &Pick) -> R<Value> {
         })
         .collect();
     // Break Down days earn nothing ("free" work), but show what was done on them: tasks with a
-    // commit, a typed Claude prompt or a status change that day.
+    // commit or a changed text that day (for someone else: a status change).
     let mut breakdown: Vec<Value> = Vec::new();
     for day in d.days.iter().filter(|x| {
         (x.kind == "bd" || x.bd == Some(true)) && x.date >= target.start && x.date <= target.end
@@ -2313,7 +2412,7 @@ async fn points(core: &Core, offset: i64, pick: &Pick) -> R<Value> {
         let ids: Vec<String> = {
             let c = core.db.conn();
             let mut st = c.prepare(
-                "SELECT DISTINCT page_id FROM activity WHERE date = ?1 AND (kind = 'status' OR (?2 AND kind IN ('commit', 'session')) OR (NOT ?2 AND kind = 'their-status')) ORDER BY page_id",
+                "SELECT DISTINCT page_id FROM activity WHERE date = ?1 AND ((?2 AND kind IN ('commit', 'doc', 'detail')) OR (NOT ?2 AND kind IN ('status', 'their-status'))) ORDER BY page_id",
             )?;
             let rows = st.query_map((&day.date, d.who.own), |r| r.get::<_, String>(0))?;
             rows.collect::<Result<_, _>>()?
@@ -2511,7 +2610,7 @@ async fn overview(core: &Core, pick: &Pick) -> R<Value> {
     } else {
         let c = core.db.conn();
         let mut st = c.prepare(
-            "SELECT date, COUNT(DISTINCT ref) FROM activity WHERE kind = 'commit' AND date >= ?1 AND date <= ?2 GROUP BY date",
+            "SELECT date, COUNT(DISTINCT ref) FROM activity WHERE kind IN ('commit', 'doc') AND date >= ?1 AND date <= ?2 GROUP BY date",
         )?;
         let rows = st
             .query_map([&from, &today], |r| {

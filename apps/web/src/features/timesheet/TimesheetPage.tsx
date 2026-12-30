@@ -520,8 +520,8 @@ function DayCard({ day, month }: { day: TsDay; month: string }) {
         <div className="card-b">
           <Tag tone="yellow">
             {t(
-              'No task activity found for this day · click "Edit" to enter hours yourself',
-              'ไม่พบกิจกรรมของงานในวันนี้ · กด "แก้ไข" เพื่อใส่ชั่วโมงเอง',
+              'No commit or changed task text found for this day · click "Edit" to enter hours yourself',
+              'ไม่พบ commit หรือการแก้รายละเอียด task ในวันนี้ · กด "แก้ไข" เพื่อใส่ชั่วโมงเอง',
             )}
           </Tag>
         </div>

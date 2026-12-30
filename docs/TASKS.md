@@ -80,6 +80,7 @@ Done when: today's events match Google Calendar, Join opens the right Meet, toke
 ## Phase 6 · Dashboard: points + timesheet (3 weeks)
 
 - [x] Activity log: commits per task branch, Claude sessions per task, status changes (stored locally)
+- [x] Real work only (user rules 2026-12-30): code committed that day or a changed Notion task text counts for points and timesheet; status changes and Claude sessions do not (`POINTS.md` §5)
 - [x] Timesheet engine implementing the exact rules in `CLAUDE.md` (8 h/day, split, weekends, OT, leave, holidays)
 - [x] Month calendar heatmap; click a day → records (date, taskId, projectName, projectCode, manHour); manual override
 - [x] Monthly summary: total man-hours, work days, leave by type, OT, man-hours per project

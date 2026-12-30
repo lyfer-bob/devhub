@@ -7,6 +7,8 @@ import { E2E_TOKEN } from './playwright.config';
 // folder, its own keychain service, and the fakes accept only test tokens.
 const SERVER = 4419;
 const WEB = 5275;
+/** The fake services (scripts/dev.mjs: the server's port + 2000). */
+export const SCREENSHOT_FAKES = `http://127.0.0.1:${SERVER + 2000}`;
 
 /** Today, on a weekend the Friday before: a Saturday has an empty timesheet to show. */
 export const SCREENSHOT_DAY = (() => {

@@ -4,7 +4,8 @@ import { expect, test, type Page } from '@playwright/test';
 import { E2E_TOKEN, sprintSinceLastWeek } from '../playwright.config';
 
 // Fake Notion (DEVHUB_NOTION_FAKE=1) seeds sick leave on the weekday before today and 2 h OT
-// (booked to DEV-143) on the weekday before that. Today the in-progress tasks share 8 h.
+// (booked to DEV-143) on the weekday before that. The server
+// does not know which person is the user, so only days with commits or changed texts have tasks.
 const FAKE_NOTION_TOKEN = 'secret_fake_notion_token';
 const IDS = {
   tasksDs: '11111111-1111-4111-8111-111111111111',

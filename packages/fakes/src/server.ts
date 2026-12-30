@@ -50,6 +50,10 @@ const server = createServer((req, res) => {
           notion.touch(String(b.id), b.props as Record<string, unknown>);
           return send({ ok: true });
         }
+        if (path === '/_control/notion/body') {
+          notion.writeBody(String(b.id), String(b.by), String(b.at));
+          return send({ ok: true });
+        }
         if (path === '/_control/notion/trash') {
           const p = notion.pages.get(String(b.id));
           if (p) p.in_trash = true;

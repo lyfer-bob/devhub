@@ -9,10 +9,14 @@
 - **A shorter session list**: sessions of finished tasks and all but the 8 newest others fold away. Nothing is
   deleted, and what is open or running stays in sight. A task's session has the task's ID and title.
 - **Claude asks with buttons** in every DevHub chat, the recommended answer first, not with a numbered list.
+- **Timesheet and sprint points count real work only**: a task counts on a day when you committed code for it, or
+  when the text of its Notion page changed (test results, a new scope; by you or by Claude through the Notion
+  connection). A changed status alone and Claude sessions no longer count. Each day lists exactly the tasks that
+  have points on that day; a working day without any goes with the next one. **Days already past can change** the
+  next time DevHub scans; hours typed by hand stay.
 - **Fixed**: the timesheet, sprint points and daily report could give a day to the wrong task. A commit counted
-  for every task branch cut after it, and a long Claude session counted whole for the task of its last branch.
-  Now a commit counts for one task, and a session for the tasks worked on in it that day. **Days already past can
-  change** the next time DevHub scans; hours typed by hand stay.
+  for every task branch cut after it, and a long Claude session counted whole for the task of its last branch in
+  the daily report. Now a commit counts for one task, and a session for the tasks worked on in it that day.
 - **Fixed**: DevHub's undo points stood in the Git graph and in its search as "devhub undo point". They are hidden
   there now; **Undo** in the chat works as before.
 - **Fixed**: a new session was missing from the list until Claude's first turn ended.

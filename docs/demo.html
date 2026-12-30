@@ -1308,7 +1308,7 @@ function renderOverview(){
 }
 R.dash = () => `
   <div class="row between" style="margin-bottom:14px"><div class="seg" id="dashTab"><button class="on" data-v="ov">Overview</button><button data-v="pts">Sprint points</button></div>
-  <span class="muted">Computed from Notion data + activity in the app · never written back to Notion</span></div>
+  <span class="muted">Computed from your Notion tasks and your commits · never written back to Notion</span></div>
   <div id="dashArea"></div>`;
 function renderPts(){
   const name=who('points'), cap=capOf('points'), done=doneOf('points'), sum=done*2, hist=[['S20',18],['S21',18],['S22',16],['S23',17],['S24',sum,cap]], hmax=18;

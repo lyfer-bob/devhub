@@ -58,6 +58,12 @@ const expectSprint = (page: Page, names: string[]) =>
  *  weekday), and the summary adds up to the total. */
 async function expectPoints(page: Page, names: string[], who: string) {
   const rows = page.getByTestId('pts-table').locator('tbody tr');
+  // On a Sunday the fake sprint so far is a Break Down day, a sick day and the weekend: the user
+  // has no day with points in it.
+  if (who === 'Alex' && new Date().getDay() === 0) {
+    await expect(page.getByTestId('page-dashboard')).toContainText('No tasks with hours');
+    return;
+  }
   await expect
     .poll(async () => {
       const shown = await rows.locator('td:first-child').allTextContents();
@@ -232,7 +238,26 @@ test('This is me: my hours and commits show for me, and only for me', async ({ p
   await expect(page.getByTestId('ov-month')).toHaveCount(0);
 });
 
-test('one page can show another person, and everything survives a restart', async ({ page }) => {
+test('one page can show another person, and everything survives a restart', async ({
+  page,
+}, info) => {
+  // The user has points only for real work. A new status is none; test results written in the
+  // text of a task are. Every day of the fake sprint so far (it began 3 days ago), since one of
+  // them is the Break Down day, one a sick day and some may be a weekend.
+  const { tasks } = (await (await page.request.get('/api/tasks/board', { headers })).json()) as {
+    tasks: { id: string; title: string }[];
+  };
+  const id = tasks.find((t) => t.title === MINE[0])!.id;
+  for (const ago of [3, 2, 1, 0]) {
+    const day = new Date();
+    day.setDate(day.getDate() - ago);
+    day.setHours(12, 0, 0, 0);
+    await page.request.post(`${fakesUrl(info.project.name)}/_control/notion/body`, {
+      data: { id, by: ME, at: day.toISOString() },
+    });
+  }
+  await page.request.post('/api/tasks/sync', { headers, data: {} });
+  expect((await page.request.post('/api/dashboard/rescan', { headers })).ok()).toBe(true);
   await open(page, '/dashboard');
   await sprintPoints(page);
   await pick(page, 'Alex', 'Sprint points');

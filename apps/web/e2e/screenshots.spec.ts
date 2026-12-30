@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 import { makeFixtureRepo } from '../../../scripts/make-fixture-repo.mjs';
 import { E2E_TOKEN, sprintSinceLastWeek } from '../playwright.config';
-import { SCREENSHOT_DAY } from '../playwright.screenshots.config';
+import { SCREENSHOT_DAY, SCREENSHOT_FAKES } from '../playwright.screenshots.config';
 
 test.skip(!process.env.DEVHUB_SCREENSHOTS, 'README screenshots run with `pnpm screenshots`');
 
@@ -25,6 +25,7 @@ const NOTION = {
   leaveDs: '33333333-3333-4333-8333-333333333333',
   otDs: '44444444-4444-4444-8444-444444444444',
 };
+const ALEX = 'aaaaaaaa-0000-4000-8000-000000000001';
 const TELEGRAM_TOKEN = '123456789:AAFakeTokenForDevHubTestsOnly0000000';
 let echo: Server;
 let base = '';
@@ -149,6 +150,22 @@ test('README screenshots', async ({ page, context, request }) => {
     expect((await request.post('/api/tasks/sync', { headers, data: { full: true } })).ok()).toBe(
       true,
     );
+    // Alex's work of the last weeks: test results and new scope written in the tasks. A status
+    // alone gives no hours or points.
+    const { tasks } = (await (await request.get('/api/tasks/board', { headers })).json()) as {
+      tasks: { id: string; title: string }[];
+    };
+    const task = (title: string) => tasks.find((t) => t.title === title)!.id;
+    const [auth, csv] = [task('Refactor auth middleware'), task('Add export to CSV')];
+    for (let ago = 42; ago >= 0; ago--) {
+      const day = new Date(`${SCREENSHOT_DAY}T12:00:00`);
+      day.setDate(day.getDate() - ago);
+      const wrote = [[], [csv], [csv, auth], [auth], [auth], [auth, csv], []][day.getDay()]!;
+      for (const id of wrote)
+        await request.post(`${SCREENSHOT_FAKES}/_control/notion/body`, {
+          data: { id, by: ALEX, at: day.toISOString() },
+        });
+    }
 
     const google = page.getByTestId('page-connections').getByTestId('conn-google');
     const popupP = context.waitForEvent('page');
@@ -270,6 +287,9 @@ test('README screenshots', async ({ page, context, request }) => {
     const me = page.getByTestId('ov-note').getByRole('button', { name: 'This is me' });
     await saved(() => me.click());
     await expect(me).toBeHidden();
+    // Now DevHub knows whose texts to look for.
+    for (const path of ['/api/tasks/sync', '/api/dashboard/rescan'])
+      expect((await request.post(path, { headers, data: {} })).ok()).toBe(true);
   });
 
   for (const [path, name, ready] of [

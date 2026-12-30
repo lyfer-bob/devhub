@@ -214,10 +214,8 @@ async fn builds_the_month_from_commits_statuses_leave_and_ot() {
         ),
         (Some("leave"), Some("Sick leave"), Some(0.0))
     );
-    assert_eq!(
-        hours(day(&ts, "2026-12-04")),
-        hm(&[("DEV-141", 4.0), ("DEV-143", 4.0)])
-    );
+    // Both tasks are in progress on Friday, but that alone is no work on them.
+    assert_eq!(hours(day(&ts, "2026-12-04")), hm(&[]));
     assert_eq!(day(&ts, "2026-12-05")["kind"], "future");
     let s = &ts["summary"];
     assert_eq!(
@@ -226,7 +224,7 @@ async fn builds_the_month_from_commits_statuses_leave_and_ot() {
             s["leaveDays"].as_f64(),
             s["otHours"].as_f64()
         ),
-        (Some(26.0), Some(1.0), Some(2.0))
+        (Some(18.0), Some(1.0), Some(2.0))
     );
     assert!(ts["sources"]["leave"].as_str().unwrap().contains("Type"));
     assert!(ts["sources"]["ot"].as_str().unwrap().contains("Hours"));
@@ -449,15 +447,12 @@ async fn counts_only_my_tasks() {
         .await;
     t.c.notion.sync(&t.c, true).await.unwrap();
     let before = t.ts("2026-12").await;
-    assert_eq!(hours(day(&before, "2026-12-04")).len(), 3);
+    assert_eq!(hours(day(&before, "2026-12-04")), hm(&[]), "in progress is no work");
     t.filter_me().await;
     t.c.notion.sync(&t.c, true).await.unwrap();
     let ts = t.ts("2026-12").await;
-    // Only mine, and as many hours as their points stand for.
-    assert_eq!(
-        hours(day(&ts, "2026-12-04")),
-        hm(&[("DEV-141", 3.0), ("DEV-143", 5.0)])
-    );
+    // Only mine, and as many hours as their points stand for: Friday goes with Wednesday's code.
+    assert_eq!(hours(day(&ts, "2026-12-04")), hm(&[("DEV-141", 8.0)]));
 }
 
 /// Hours per task over some days of the timesheet.
@@ -545,7 +540,7 @@ async fn overview() {
             o["month"]["target"].as_f64(),
             o["month"]["leaveDays"].as_f64()
         ),
-        (Some(26.0), Some(24.0), Some(1.0))
+        (Some(18.0), Some(24.0), Some(1.0))
     );
     assert_eq!(
         o["leaveYear"],
@@ -711,14 +706,14 @@ async fn points_with_reasons_and_configurable_thresholds() {
             a["points"].as_f64(),
             a["difficulty"]["source"].as_str()
         ),
-        (Some(19.0), Some(4.75), Some("notion"))
+        (Some(24.0), Some(6.0), Some("notion"))
     );
     // 02/12 had 2 h OT (10 h → 2.5 points): 8 h × 3 vs 2 h × 4.
     assert!(a["why"][1].as_str().unwrap().contains("2 of the day's 2.5 points"), "{a}");
     let c = task(&b, "DEV-143");
     assert_eq!(
         (c["hours"].as_f64(), c["points"].as_f64(), c["days"].as_i64()),
-        (Some(7.0), Some(1.75), Some(2))
+        (Some(2.0), Some(0.5), Some(1))
     );
     // So far: Monday is the Break Down day, Thursday sick leave; Tue, Wed, Fri = 3 × 2 + 2 h OT ÷ 4.
     // The days ahead give nothing yet.
@@ -814,8 +809,15 @@ async fn points_count_only_the_sprints_tasks_in_the_chosen_statuses() {
 
 #[tokio::test]
 async fn break_down_days_earn_nothing_but_list_what_was_done() {
-    let t = setup().await;
-    // 1 Dec becomes a Break Down day; DEV-141 had commits that day.
+    let t = team().await;
+    // 1 Dec becomes a Break Down day; DEV-141 had commits that day, of DEV-143 only the status moved.
+    t.c.db
+        .conn()
+        .execute(
+            "INSERT INTO activity (date, page_id, kind, ref) SELECT '2026-12-01', id, 'status', 'x' FROM notion_pages WHERE data LIKE '%Add export to CSV%'",
+            [],
+        )
+        .unwrap();
     set_events(
         &t.c,
         &[ev("BD Northwind Ann", "2026-12-01T11:30:00+07:00", "2026-12-01T12:30:00+07:00", json!({}))],
@@ -827,7 +829,7 @@ async fn break_down_days_earn_nothing_but_list_what_was_done() {
     assert_eq!(bd["date"], "2026-12-01");
     assert!(bd["label"].as_str().unwrap().contains("BD"), "{bd}");
     let ids: Vec<&str> = bd["tasks"].as_array().unwrap().iter().map(|x| x["taskId"].as_str().unwrap()).collect();
-    assert!(ids.contains(&"DEV-141"), "{bd}");
+    assert_eq!(ids, ["DEV-141"], "{bd}");
     // No task's reasons mention 1 Dec: nothing from that day was counted.
     for task in b["tasks"].as_array().unwrap() {
         assert!(!task["why"].to_string().contains("01/12"), "{task}");
@@ -851,9 +853,10 @@ async fn a_big_board_is_parsed_once_and_follows_changes() {
             let mut v: Value = serde_json::from_str(&data).unwrap();
             v["id"] = json!(id);
             v["title"] = json!(format!("Old task {i}"));
+            let v = v.to_string().replace("DEV-141", &format!("DEV-9{i:05}"));
             tx.execute(
                 "INSERT INTO notion_pages (id, data_source_id, last_edited, data) VALUES (?1, ?2, '2020-01-01T00:00:00.000Z', ?3)",
-                (&id, &ds, v.to_string()),
+                (&id, &ds, v),
             )
             .unwrap();
         }
@@ -962,10 +965,10 @@ async fn points_are_worked_out_again_for_the_picked_person() {
     assert_eq!(unset["person"], Value::Null);
     assert_eq!(
         titles(&unset["tasks"]),
-        set(&["Refactor auth middleware", "Add export to CSV", "Shared task"])
+        set(&["Refactor auth middleware", "Add export to CSV"])
     );
     let (_, all) = t.get("/points?person=everyone").await;
-    assert_eq!((all["tasks"].as_array().unwrap().len(), all["total"].as_f64()), (3, Some(4.5)));
+    assert_eq!((all["tasks"].as_array().unwrap().len(), all["total"].as_f64()), (2, Some(4.5)));
     let (s, theirs) = t.get(&person(COLLEAGUE)).await;
     assert_eq!(s, 200, "{theirs}");
     assert_eq!((theirs["person"]["name"].as_str(), theirs["own"].as_bool()), (Some("Fuse"), Some(false)));
@@ -982,7 +985,7 @@ async fn points_are_worked_out_again_for_the_picked_person() {
     assert_eq!(mine["own"], true);
     assert_eq!(
         titles(&mine["tasks"]),
-        set(&["Refactor auth middleware", "Add export to CSV", "Shared task"])
+        set(&["Refactor auth middleware", "Add export to CSV"])
     );
     assert_eq!((mine["capacity"]["leaveDays"].as_i64(), mine["total"].as_f64()), (Some(1), Some(4.5)));
 
@@ -1376,8 +1379,11 @@ async fn the_report_holds_coding_in_work_hours_and_named_overtime_only() {
     }
     // A report sent after work holds that evening's overtime; the next one does not repeat it.
     t.c.db.put_setting(devhub_core::envfile::LOCKED_KEY, &json!([])).unwrap();
+    // Again the bot's own clock looks once first: after 21:30 it would take one of the tries.
+    assert_eq!(put(json!({ "on": true, "time": "21:30", "lang": "en", "from": "08:30", "to": "17:00" })).await.0, 200);
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
     let mut v = t.c.db.setting("telegram.dailyReport").unwrap().unwrap();
-    for (k, x) in [("time", "21:30"), ("from", "08:30"), ("to", "17:00"), ("sent", ""), ("since", "2026-11-01 00:00")] {
+    for (k, x) in [("sent", ""), ("since", "2026-11-01 00:00")] {
         v[k] = json!(x);
     }
     t.c.db.put_setting("telegram.dailyReport", &v).unwrap();
@@ -1583,4 +1589,90 @@ async fn stacked_branches_and_one_long_session_count_for_the_right_task() {
     assert_eq!(call(&t.c, "POST", "/dashboard/rescan", None).await.0, 200);
     let days = |d: &str| (d.to_string(), "DEV-141".to_string());
     assert_eq!(rows("session"), [days("01"), days("02"), days("04")]);
+}
+
+/// Points and hours need code committed that day (user rule 2026-12-30): a status change, "in
+/// progress", a Claude session or a commit of documents is no work on a task.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_code_committed_that_day_counts() {
+    let t = team().await;
+    let csv = "feature/DEV-143-export";
+    commit(&t, AUTH, "a.ts", "task DEV-141 - fix", "2026-12-04T10:00:00");
+    commit(&t, csv, "README.md", "task DEV-143 - docs", "2026-12-04T11:00:00");
+    let page: String = t.c.db.conn().query_row("SELECT id FROM notion_pages WHERE data LIKE '%Add export to CSV%'", [], |r| r.get(0)).unwrap();
+    for kind in ["session", "status", "active"] {
+        t.c.db.conn().execute("INSERT OR IGNORE INTO activity (date, page_id, kind, ref) VALUES ('2026-12-04', ?1, ?2, 'x')", [&page, kind]).unwrap();
+    }
+    let rescan = || async { assert_eq!(call(&t.c, "POST", "/dashboard/rescan", None).await.0, 200) };
+    rescan().await;
+    let read = || async { (t.ts("2026-12").await, t.get(&format!("/points?person={ME}")).await.1) };
+    let (ts, p) = read().await;
+    assert_eq!(hours(day(&ts, "2026-12-04")), hm(&[("DEV-141", 8.0)]));
+    // DEV-143 has only its reported overtime of the 2nd.
+    assert_eq!(points_as_hours(&p), hm(&[("DEV-141", 16.0), ("DEV-143", 2.0)]), "{p}");
+    let why = p["tasks"].to_string();
+    assert!(!why.to_lowercase().contains("session"), "{why}");
+
+    // Code for both that day: the points are shared, and the day shows both.
+    commit(&t, csv, "csv.ts", "task DEV-143 - export", "2026-12-04T12:00:00");
+    rescan().await;
+    let (ts, p) = read().await;
+    assert_eq!(hours(day(&ts, "2026-12-04")).keys().collect::<Vec<_>>(), ["DEV-141", "DEV-143"]);
+    assert_eq!(sheet(&ts, "2026-12-02", "2026-12-04"), points_as_hours(&p), "{p}");
+}
+
+/// A working day without code goes with the next code of the sprint, else with the last one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_day_without_code_goes_with_the_next_code() {
+    let t = team().await;
+    // Friday (today) has none: it goes with Wednesday's.
+    let ts = t.ts("2026-12").await;
+    assert_eq!(hours(day(&ts, "2026-12-04")), hm(&[("DEV-141", 8.0)]));
+}
+
+/// The text of a task changed in Notion (test results, a new scope) is work on it; a change of its
+/// status alone is not (user rule 2026-12-30).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_task_text_counts_and_a_status_does_not() {
+    const BOT: &str = "bbbbbbbb-0000-4000-8000-000000000001";
+    let t = team().await;
+    let id = |title: &str| -> String {
+        t.c.db.conn().query_row("SELECT id FROM notion_pages WHERE data LIKE ?1", [format!("%\"{title}\"%")], |r| r.get(0)).unwrap()
+    };
+    let (csv, shared) = (id("Add export to CSV"), id("Shared task"));
+    let body = |id: &str, by: &str, at: &str| {
+        let b = json!({ "id": id, "by": by, "at": at });
+        async { t.f.control("notion/body", b).await }
+    };
+    let rescan = || async {
+        t.c.notion.sync(&t.c, false).await.unwrap();
+        assert_eq!(call(&t.c, "POST", "/dashboard/rescan", None).await.0, 200);
+        t.ts("2026-12").await
+    };
+    commit(&t, AUTH, "a.ts", "task DEV-141 - fix", "2026-12-04T10:00:00");
+
+    // Only the status moves, and somebody else writes in the shared task: nothing changes.
+    t.f.control("notion/touch", json!({ "id": csv, "props": { "Status": { "status": { "id": "st-review" } } } })).await;
+    body(&shared, COLLEAGUE, "2026-12-04T04:00:00.000Z").await;
+    let ts = rescan().await;
+    assert_eq!(hours(day(&ts, "2026-12-04")), hm(&[("DEV-141", 8.0)]));
+
+    // Claude writes the test results through the integration: the task shares the day.
+    body(&csv, BOT, "2026-12-04T05:00:00.000Z").await;
+    let ts = rescan().await;
+    let h = hours(day(&ts, "2026-12-04"));
+    assert_eq!(h.keys().collect::<Vec<_>>(), ["DEV-141", "DEV-143"], "{h:?}");
+    assert_eq!(h.values().sum::<f64>(), 8.0);
+    let (_, p) = t.get(&format!("/points?person={ME}")).await;
+    assert_eq!(sheet(&ts, "2026-12-02", "2026-12-04"), points_as_hours(&p), "{p}");
+
+    // The user's own edit counts the same.
+    body(&shared, ME, "2026-12-04T06:00:00.000Z").await;
+    assert_eq!(hours(day(&rescan().await, "2026-12-04")).len(), 3);
+
+    // The text is read again only after a change.
+    let calls = || async { t.f.control("notion/calls", json!({})).await.as_array().unwrap().iter().filter(|c| c.as_str().unwrap().contains("/children")).count() };
+    let before = calls().await;
+    rescan().await;
+    assert_eq!(calls().await, before);
 }
