@@ -353,3 +353,30 @@ async fn clones_from_a_url_into_a_new_folder() {
     let left: Vec<_> = std::fs::read_dir(&into).unwrap().flatten().map(|f| f.file_name()).collect();
     assert_eq!(left, ["portal"]);
 }
+
+/// Undo points are commits of DevHub, kept under refs/devhub: not in the graph nor in a search,
+/// but still there to go back to.
+#[tokio::test]
+async fn undo_points_are_not_in_the_graph_or_a_search() {
+    let (_d, repo) = fixture();
+    let (c, id) = setup(&repo).await;
+    let shown = |v: &Value| v["commits"].as_array().unwrap().iter().map(|c| c[0].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let log = format!("/repos/{id}/log?skip=0&limit=500");
+    let before = shown(&call(&c, "GET", &log, None).await.1);
+    std::fs::write(repo.join("undo-only.txt"), "x").unwrap();
+    let point = devhub_core::claude::undo::snapshot(&repo).unwrap();
+    assert!(git(&repo, &["log", "--all", "--format=%H"]).contains(&point));
+
+    let (c, id) = setup(&repo).await;
+    let after = shown(&call(&c, "GET", &format!("/repos/{id}/log?skip=0&limit=500"), None).await.1);
+    assert_eq!(after, before);
+    for q in ["field=message&q=undo%20point", "field=author&q=DevHub", "field=path&q=undo-only"] {
+        let (s, r) = call(&c, "GET", &format!("/repos/{id}/search?{q}"), None).await;
+        assert_eq!((s, r["commits"].as_array().unwrap().len()), (200, 0), "{q}: {r}");
+    }
+    // Other refs outside branches and tags (a stash) stay in the graph.
+    git(&repo, &["add", "undo-only.txt"]);
+    git(&repo, &["-c", "user.name=a", "-c", "user.email=a@b.c", "stash"]);
+    let (c, id) = setup(&repo).await;
+    assert!(shown(&call(&c, "GET", &format!("/repos/{id}/log?skip=0&limit=500"), None).await.1).len() > before.len());
+}

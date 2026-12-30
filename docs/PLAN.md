@@ -104,7 +104,7 @@ Apart from cloning a repo, this page is read-only in the first version, because 
 | PR/CI status | From GitHub, next to branches and commits |
 | Later | Fetch, checkout, create branch buttons |
 
-**Drawing the graph:** read `git log --all --topo-order` with an explicit format (SHA, parents, refs, author, date, subject) 500–1,000 commits at a time, compute lanes in a Web Worker with the active-lanes algorithm used by gitk/GitKraken ([algorithm explanation](https://pvigier.github.io/2019/05/06/commit-graph-drawing-algorithms.html)), then draw only the visible rows on a canvas (virtualised). Do not use gitgraph.js: its main repo is archived and it was designed for illustrations in articles, not real repos ([gitgraph.js](https://github.com/nicoespeon/gitgraph.js)).
+**Drawing the graph:** read `git log --all --topo-order` (without DevHub's own undo points under `refs/devhub`) with an explicit format (SHA, parents, refs, author, date, subject) 500–1,000 commits at a time, compute lanes in a Web Worker with the active-lanes algorithm used by gitk/GitKraken ([algorithm explanation](https://pvigier.github.io/2019/05/06/commit-graph-drawing-algorithms.html)), then draw only the visible rows on a canvas (virtualised). Do not use gitgraph.js: its main repo is archived and it was designed for illustrations in articles, not real repos ([gitgraph.js](https://github.com/nicoespeon/gitgraph.js)).
 
 **Diff:** use `@codemirror/merge`, which has both split and unified views ([ref](https://github.com/codemirror/merge)), but create editors only for files scrolled into view (lazy mount); otherwise a commit touching a hundred-plus files freezes the app ([a real example of the problem](https://github.com/omartelo/lich/pull/93)). Very large files show "Large file — click to load".
 
@@ -118,6 +118,8 @@ Built on the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/sessio
 | --- | --- |
 | Pick a project | Set `cwd` to the project folder (must match, or resume cannot find the session) |
 | Session list + history | `listSessions()` and `getSessionMessages()` |
+| Short session list | Sessions of finished or locked tasks, and all but the 8 newest others, fold into two groups; open and running ones stay. Nothing is deleted (`groupSessions`) |
+| Questions as buttons | A few lines added to the `claude_code` system prompt: ask with `AskUserQuestion`, the recommended option first |
 | Continue / branch off | Options `continue` (latest), `resume` (by ID), `fork` (new session from an existing one) |
 | Keep typing prompts | Streaming input (prompts sent as an async iterable) |
 | Stop mid-run | `interrupt()` |
@@ -399,7 +401,7 @@ The numbers are estimates from the MVP feature size and exclude a full Notion-st
 
 **Features that make combining the apps worthwhile (strongly recommended)**
 
-- **"Start this task"** — from a Notion task → create a branch named after the task → open a Claude session with the task details as the prompt → set the status to In progress automatically
+- **"Start this task"** — from a Notion task → set the status to In progress → open a new Claude session with a short message (ID, title, link, due), the page attached as a file. A project with a `CLAUDE.md` decides the steps itself, the branch name and base too, so DevHub makes no branch there; in any other git folder it first makes `feature/<ID>-<slug>`. A task that has a session shows **Continue this task** and goes on in it; a new session is a second click. The message also asks Claude to prove the work before calling it done: make a bug happen first and show it is gone, run every check of the project, capture what is on a screen, and say what is not tested
 - **Link things together** — record which task goes with which branch / session / request collection and show cross-page links
 - **Claude helping on other pages** — explain a commit's diff, summarise a branch before merging, create requests from OpenAPI
 - **PR and CI status** from GitHub/GitLab on the Git page

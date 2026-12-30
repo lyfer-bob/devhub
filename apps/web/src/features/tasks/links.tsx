@@ -7,7 +7,7 @@ import { qk } from '../../lib/query';
 import { PrBadge } from '../github/PrBadge';
 import { useRepoPrs } from '../github/queries';
 import { useGoto } from '../../lib/goto';
-import { fields } from './model';
+import { fields, isDone, isLocked, statusMeta } from './model';
 import { useBoard } from './queries';
 
 // Cross-links: task ↔ branch ↔ Claude session ↔ API requests. A task is linked to a branch and
@@ -19,6 +19,8 @@ export interface LinkedTask {
   /** "DEV-142", or '' when the task has no ID property. */
   code: string;
   link: TaskLink;
+  /** Nothing left to do on it here: done, or with the lead. */
+  finished: boolean;
 }
 
 export function taskLinkIndex(b: TaskBoard | undefined) {
@@ -26,10 +28,13 @@ export function taskLinkIndex(b: TaskBoard | undefined) {
   const bySession = new Map<string, LinkedTask>();
   if (!b?.mapping) return { byBranch, bySession };
   const tasks = new Map(b.tasks.map((t) => [t.id, t]));
+  const status = statusMeta(b);
   for (const link of b.links) {
     const task = tasks.get(link.pageId);
     if (!task) continue;
-    const lt = { task, code: fields(task, b.mapping, b.projects).id, link };
+    const f = fields(task, b.mapping, b.projects);
+    const finished = isDone(status, f.status?.id) || isLocked(b, task);
+    const lt = { task, code: f.id, link, finished };
     if (link.branch) byBranch.set(link.branch, lt);
     if (link.sessionId) bySession.set(link.sessionId, lt);
   }
@@ -42,8 +47,11 @@ export function useTaskLinks() {
   return useMemo(() => taskLinkIndex(board.data), [board.data]);
 }
 
-/** "◆ DEV-142 Login page" — opens the task drawer. */
-export function TaskChip({ lt }: { lt: LinkedTask }) {
+/** "DEV-142 Login page" */
+export const taskTitle = (lt: LinkedTask) => `${lt.code} ${lt.task.title}`.trim();
+
+/** "◆ DEV-142 Login page" — opens the task drawer. `short`: the ID alone, beside its title. */
+export function TaskChip({ lt, short = false }: { lt: LinkedTask; short?: boolean }) {
   const goto = useGoto();
   return (
     <button
@@ -55,7 +63,7 @@ export function TaskChip({ lt }: { lt: LinkedTask }) {
     >
       <Icon name="tasks" size={12} />
       {lt.code && <span className="mono">{lt.code}</span>}
-      <span className="xlink-t">{lt.task.title}</span>
+      {!(short && lt.code) && <span className="xlink-t">{lt.task.title}</span>}
     </button>
   );
 }

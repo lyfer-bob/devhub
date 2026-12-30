@@ -81,6 +81,8 @@ Example day: A 5 h, B 3 h, both difficulty 3 → 15 : 9 → A 1.25 + B 0.75 = 2.
 ## 5. What counts as activity
 
 - Commits on the task branch, status changes, and "in progress" status days.
+- **A commit counts for one task only**, also when later branches were cut from the task's branch and
+  hold it too: the task its subject names first, else the task of the smallest branch that holds it.
 - **Claude sessions: only days on which a person typed a prompt** (read from the transcript).
   These don't count:
   - tool results
@@ -89,6 +91,12 @@ Example day: A 5 h, B 3 h, both difficulty 3 → 15 : 9 → A 1.25 + B 0.75 = 2.
   - meta entries
   - subagent (sidechain) turns
 - The session file's "last modified" date alone does not count.
+- **Which task a day of a session counts for:**
+  1. A session linked to a task (**Start this task**): that task.
+  2. Else the tasks the user named in it ("do DEV-101"). Work stays with the task named last, also on
+     the next day ("go on"). A task counts when Claude did at least a tenth of what it did for the busiest
+     task of that session and day, so "set DEV-102 to done" on the side is not work on DEV-102.
+  3. With no task named so far: the task branches the session was on that day.
 
 ## 6. The copyable summary (Dashboard → Sprint points → Copy)
 

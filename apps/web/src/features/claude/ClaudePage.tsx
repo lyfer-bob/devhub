@@ -19,15 +19,15 @@ import { toast } from '../../stores/toast';
 import '../git/git.css';
 import './claude.css';
 import { Composer, Messages } from './Chat';
-import { Sidebar, ck, useProjects } from './Sidebar';
+import { Sidebar, ck, sessionTitle, useProjects } from './Sidebar';
 import { TrustCard } from './TrustCard';
 import { ModelPicker } from './ModelPicker';
 import { RunningBar } from './RunningBar';
 import { useFindKey } from './FindBar';
 import { openFile, useFileView, useLinkHandlers } from './openLinks';
 import { draftKey, useClaude, type Draft } from './store';
-import { changedFiles, errMsg, modelView, sumUsage } from './util';
-import { TaskChip, useTaskLinks } from '../tasks/links';
+import { changedFiles, errMsg, firstLine, modelView, sumUsage } from './util';
+import { TaskChip, taskTitle, useTaskLinks } from '../tasks/links';
 import { MdLinks } from '../tasks/markdown';
 
 const FileViewer = lazy(() => import('./FileViewer'));
@@ -159,6 +159,8 @@ function SessionTitle({
 function PlanPanel({ items, projectId }: { items: ChatItem[]; projectId: number | null }) {
   const todos = useMemo(() => latestTodos(items), [items]);
   const files = useMemo(() => changedFiles(items), [items]);
+  const sessionId = useClaude((s) => s.sessionId);
+  const linked = useTaskLinks().bySession.get(sessionId ?? '');
   return (
     <div className="card claude-plan">
       <div className="card-h">{t("Claude's plan", 'แผนงานของ Claude')}</div>
@@ -212,9 +214,13 @@ function PlanPanel({ items, projectId }: { items: ChatItem[]; projectId: number 
         {t('Linked task', 'Task ที่ผูกไว้')}
       </div>
       <div className="card-b muted">
-        {t(
-          'No task linked: open a task on the Tasks page and click "Start this task"',
-          'ยังไม่ได้ผูก task: เปิด task ในหน้า Tasks แล้วกด "เริ่มทำ task นี้"',
+        {linked ? (
+          <TaskChip lt={linked} />
+        ) : (
+          t(
+            'No task linked: open a task on the Tasks page and click "Start this task"',
+            'ยังไม่ได้ผูก task: เปิด task ในหน้า Tasks แล้วกด "เริ่มทำ task นี้"',
+          )
         )}
       </div>
     </div>
@@ -355,16 +361,20 @@ function ChatPane({ project }: { project: ClaudeProject }) {
           <SessionTitle
             projectId={projectId}
             sessionId={session.id}
-            title={session.title}
+            title={sessionTitle(session, sessionId ? links.bySession.get(sessionId) : undefined)}
             tag={session.tag}
           />
         ) : (
           <span className="chat-title">
-            {sessionId ? 'session' : t('New session', 'session ใหม่')}
+            {sessionId
+              ? linked
+                ? taskTitle(linked)
+                : firstLine(items)
+              : t('New session', 'session ใหม่')}
           </span>
         )}
         {session?.gitBranch && <Tag tone="accent">{session.gitBranch}</Tag>}
-        {linked && <TaskChip lt={linked} />}
+        {linked && <TaskChip lt={linked} short />}
         <div className="row" style={{ marginLeft: 'auto' }}>
           <Button
             size="sm"

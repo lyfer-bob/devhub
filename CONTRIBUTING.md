@@ -24,6 +24,9 @@ cargo test -p devhub-core && cargo clippy --workspace --all-targets -- -D warnin
 
 - Write tests with each change (Rust: `crates/devhub-core/tests`, UI: Vitest next to the file,
   flows: `apps/web/e2e`). Tests use the fakes in `packages/fakes`, never real services.
+- Prove that it works, and put the proof in the pull request: for a bug, how to make it happen and
+  that it is gone; for anything on a screen, captures before and after (made-up data only); what you
+  tested, and what you did not.
 - Code, comments and commit messages are in English. UI text is English with Thai as a second
   language, so write both: `t('Save', 'บันทึก')` from `@devhub/shared` in the UI, and `t(...)` /
   `tr!(...)` from `crates/devhub-core/src/i18n.rs` in Rust. Produce the text at render time (not

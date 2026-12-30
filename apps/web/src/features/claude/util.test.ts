@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fmtElapsed, questionSummary, modelView, sumUsage } from './util';
+import { RECENT, fmtElapsed, groupSessions, questionSummary, modelView, sumUsage } from './util';
 
 it('fmtElapsed', () => {
   expect([-5, 8_900, 60_000, 478_000, 3_720_000].map(fmtElapsed)).toEqual([
@@ -22,6 +22,43 @@ it('sumUsage adds tokens, but the cost of a run already covers the whole session
   // Before the run's first reply its cost is still 0.
   expect(sumUsage(u(1, 2), u(0, 0)).costUsd).toBe(2);
   expect(sumUsage(u(1, null), u(0, null)).costUsd).toBeNull();
+});
+
+describe('groupSessions', () => {
+  const list = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `s${i}` }));
+  const ids = (l: { id: string }[]) => l.map((s) => s.id).join(' ');
+  const no = () => false;
+  it('folds finished tasks and all but the newest others', () => {
+    const g = groupSessions(list(14), (s) => s.id === 's1' || s.id === 's12', no);
+    expect(ids(g.done)).toBe('s1 s12');
+    // Finished ones take no room from the others.
+    expect(ids(g.recent)).toBe('s0 s2 s3 s4 s5 s6 s7 s8');
+    expect(ids(g.older)).toBe('s9 s10 s11 s13');
+  });
+  it('keeps what is open or running in sight, in its place', () => {
+    const g = groupSessions(
+      list(14),
+      (s) => s.id === 's1',
+      (s) => s.id === 's1' || s.id === 's13',
+    );
+    expect(g.done).toEqual([]);
+    expect(ids(g.recent)).toBe('s0 s1 s2 s3 s4 s5 s6 s7 s8 s13');
+  });
+  it('folds nothing for one or two, and loses none', () => {
+    expect(groupSessions(list(RECENT + 2), no, no)).toEqual({
+      recent: list(RECENT + 2),
+      done: [],
+      older: [],
+    });
+    for (let n = 0; n < 30; n++) {
+      const g = groupSessions(
+        list(n),
+        (s) => s.id.endsWith('3'),
+        (s) => s.id === 's23',
+      );
+      expect(g.recent.length + g.done.length + g.older.length).toBe(n);
+    }
+  });
 });
 
 describe('questionSummary', () => {

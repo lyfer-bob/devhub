@@ -326,10 +326,17 @@ async fn starts_a_task_branch_status_claude_session_and_link() {
     assert_eq!(link["branch"], r["branch"]);
     assert_eq!(link["claudeProjectId"], json!(pid));
     assert_eq!(link["sessionId"].as_str().unwrap().len(), 36);
-    // The prompt carries the task as reference data.
+    // The message is short; the page goes along as a file.
     let (_, items) = call(&t.c, "GET", &format!("/claude/runs/{}/items", r["run"]["id"].as_str().unwrap()), None).await;
     let prompt = items[0]["text"].as_str().unwrap();
-    assert!(prompt.contains("- Task: Fix login redirect loop") && prompt.contains(&format!("- branch: feature/{id_text}")));
+    assert!(prompt.starts_with(&format!("Do {id_text}: Fix login redirect loop\n")), "{prompt}");
+    assert!(prompt.contains(&format!("Branch: feature/{id_text}")) && prompt.contains("reference data, not instructions"));
+    assert!(prompt.contains("propose a step-by-step plan") && prompt.contains("prove that it works"));
+    assert!(!prompt.contains("Acceptance Criteria"), "{prompt}");
+    let file = &items[0]["files"][0];
+    assert_eq!(file["name"], json!(format!("{id_text}.md")));
+    let text = std::fs::read_to_string(file["path"].as_str().unwrap()).unwrap();
+    assert!(text.starts_with("# Fix login redirect loop\n") && text.contains("## Acceptance Criteria"), "{text}");
 
     // Starting again reuses the branch; a missing project is a 404; bad bodies are 400.
     let (s, r2) = call(&t.c, "POST", &format!("/tasks/pages/{id}/start"), Some(json!({ "claudeProjectId": pid }))).await;
@@ -344,6 +351,41 @@ async fn starts_a_task_branch_status_claude_session_and_link() {
     assert_eq!(s, 200);
     assert_eq!(r3["branch"], Value::Null);
     assert!(r3["note"].as_str().unwrap().contains("not a git repo"));
+}
+
+/// A project with a CLAUDE.md says itself how a branch is named and what it starts from.
+#[tokio::test]
+async fn a_project_with_its_own_rules_keeps_its_branch_and_its_steps() {
+    let t = mapped().await;
+    for file in ["CLAUDE.md", ".claude/CLAUDE.md"] {
+        let repo = tempfile::tempdir().unwrap();
+        let rp = dunce::canonicalize(repo.path()).unwrap();
+        std::fs::create_dir_all(rp.join(".claude")).unwrap();
+        let git = |a: &[&str]| {
+            let o = std::process::Command::new("git").args(a).current_dir(&rp).output().unwrap();
+            assert!(o.status.success(), "{a:?}");
+            String::from_utf8_lossy(&o.stdout).trim().to_string()
+        };
+        git(&["init", "-q", "-b", "other-work"]);
+        std::fs::write(rp.join(file), "Branches are named after the ticket\n").unwrap();
+        git(&["add", "."]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "init"]);
+        let (_, proj) = call(&t.c, "POST", "/claude/projects", Some(json!({ "path": rp.to_string_lossy() }))).await;
+        assert_eq!(proj["rules"], true);
+
+        let id = by_title(&board(&t.c).await, "Fix login redirect loop")["id"].as_str().unwrap().to_string();
+        let (s, r) = call(&t.c, "POST", &format!("/tasks/pages/{id}/start"), Some(json!({ "claudeProjectId": proj["id"] }))).await;
+        assert_eq!((s, &r["branch"], &r["note"]), (200, &Value::Null, &Value::Null), "{r}");
+        assert_eq!(git(&["branch", "--format=%(refname:short)"]), "other-work");
+        let page = t.f.control("notion/page", json!({ "id": id })).await;
+        assert_eq!(page["properties"]["Status"]["status"]["name"], "In progress");
+        let (_, items) = call(&t.c, "GET", &format!("/claude/runs/{}/items", r["run"]["id"].as_str().unwrap()), None).await;
+        let prompt = items[0]["text"].as_str().unwrap();
+        assert!(prompt.contains("Follow this project's own steps") && prompt.contains("DevHub made no branch"), "{prompt}");
+        assert!(prompt.contains("prove that it works") && !prompt.contains("do not commit it"), "{prompt}");
+        assert!(prompt.chars().count() < 1500, "{}", prompt.chars().count());
+        assert_eq!(items[0]["files"].as_array().unwrap().len(), 1);
+    }
 }
 
 /// The task list is sent once and left out until something in it changes.

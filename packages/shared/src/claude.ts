@@ -14,6 +14,8 @@ export const ClaudeProject = z.object({
   addedAt: z.string(),
   /** Its own settings that can run programs; not empty: Claude waits until the user trusts it. */
   untrusted: z.array(z.string()),
+  /** It has a CLAUDE.md: its own steps decide how a task is done, the branch too. */
+  rules: z.boolean(),
 });
 export type ClaudeProject = z.infer<typeof ClaudeProject>;
 

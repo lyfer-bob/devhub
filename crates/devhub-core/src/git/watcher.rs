@@ -10,7 +10,8 @@ use super::exec;
 
 pub fn is_ref_change(rel: &str) -> bool {
     let f = rel.replace('\\', "/");
-    if f.ends_with(".lock") {
+    // An undo point (refs/devhub) is not in the graph.
+    if f.ends_with(".lock") || f.starts_with("refs/devhub") {
         return false;
     }
     f == "HEAD" || f == "packed-refs" || f.starts_with("refs/") || f == "refs"

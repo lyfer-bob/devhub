@@ -73,7 +73,7 @@ describe('claude sidecar', () => {
     expect(list.current).toEqual({ model: 'fake-large-2', effort: 'medium' });
     // Asking for the list leaves no session behind.
     expect((await s.call('listSessions', { dir: cwd })).result).not.toContainEqual(
-      expect.objectContaining({ firstPrompt: '' }),
+      expect.objectContaining({ summary: '' }),
     );
 
     await s.call('start', {
@@ -89,6 +89,17 @@ describe('claude sidecar', () => {
     expect(now.result).toEqual({ model: 'fake-large-2', effort: 'low' });
     const bad = await s.call('setModel', { runId: 'r1', model: 'nope' });
     expect(String(bad.error)).toContain('not found');
+  }, 20_000);
+
+  it('tells every chat to ask with buttons, on top of the prompt of Claude Code', async () => {
+    const s = start();
+    await s.next((m) => m.event === 'ready');
+    const cwd = mkdtempSync(join(tmpdir(), 'devhub-sidecar-'));
+    const options = { cwd, permissionMode: 'default' };
+    await s.call('start', { runId: 'r1', prompt: 'system prompt', options });
+    const said = await s.next((m) => (m.message as { type?: string })?.type === 'assistant');
+    expect(JSON.stringify(said)).toContain('Added: You are running inside DevHub');
+    expect(JSON.stringify(said)).toContain('AskUserQuestion');
   }, 20_000);
 
   it('takes a message with a line separator inside', async () => {

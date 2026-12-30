@@ -106,7 +106,7 @@ The example is a made-up working day; all task names, repos and numbers are samp
 | --- | --- | --- | --- |
 | 1. Start the day | 08:50 · Home | Opens DevHub | Next meeting (Daily standup 09:30), open tasks, yesterday's 8 h, sprint points |
 | 2. Join a meeting | 09:25 · Reminder | Clicks Join | "In 5 minutes" reminder → opens Google Meet in the browser |
-| 3. Pick the work | 09:45 · Tasks | Drags DEV-142 to In progress and clicks "Start this task" | Creates branch `feature/DEV-142`, opens a Claude session with the task details, updates the status in Notion |
+| 3. Pick the work | 09:45 · Tasks | Drags DEV-142 to In progress and clicks "Start this task" | Opens a Claude session for the task that follows the steps of the project, updates the status in Notion |
 | 4. Work with Claude | 10:00 · Claude | Keeps prompting, clicks Allow | Answers stream in, approval cards with the diff of the files to be edited |
 | 5. Test the API | 11:30 · API | Picks the Staging env and clicks Send | Status 200, 182 ms split into DNS/TLS/TTFB, pretty JSON with search |
 | 6. Review code | 14:00 · Git | Compares `feature/DEV-142` with `main` | Graph coloured by branch, list of differing commits, side-by-side diff |

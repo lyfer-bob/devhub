@@ -436,16 +436,66 @@ test('start a task: branch, In progress, and a Claude session with the task', as
   await page.getByTestId('task-card').filter({ hasText: 'Write release notes' }).click();
   await page.getByTestId('task-drawer').getByRole('button', { name: 'Start this task' }).click();
   await expect(page.getByTestId('page-claude')).toBeVisible();
-  await expect(page.getByTestId('messages')).toContainText(
-    'Start working on this task from Notion',
-  );
-  await expect(page.getByTestId('messages')).toContainText('Write release notes');
+  const messages = page.getByTestId('messages');
+  await expect(messages).toContainText(/Do DEV-\d+: Write release notes/);
+  // The page is a file to open, not a wall of text in the message.
+  await expect(messages).not.toContainText('Acceptance Criteria');
+  await messages.getByRole('button', { name: /^DEV-\d+\.md$/ }).click();
+  await expect(page.getByRole('dialog')).toContainText('Acceptance Criteria');
+  await page.keyboard.press('Escape');
+  // Claude is asked for proof, not only for the change.
+  await expect(page.getByTestId('messages')).toContainText('prove that it works');
+  await expect(page.getByTestId('messages')).toContainText('what is not tested yet');
 
   const branch = execFileSync('git', ['branch', '--show-current'], { cwd: repo, encoding: 'utf8' });
   expect(branch.trim()).toMatch(/^feature\/DEV-\d+-write-release-notes$/);
 
   await page.goto('/tasks');
   await expect(page.getByTestId('col-In progress')).toContainText('Write release notes');
+});
+
+test('a started task goes on in its session, and finished ones fold away', async ({ page }) => {
+  await page.goto(`/tasks#token=${E2E_TOKEN}`);
+  const card = page.getByTestId('task-card').filter({ hasText: 'Write release notes' });
+  const drawer = page.getByTestId('task-drawer');
+  await card.click();
+  await expect(drawer.getByRole('button', { name: 'Start this task' })).toHaveCount(0);
+  await drawer.getByRole('button', { name: 'Continue this task' }).click();
+  // The same session, with its first message; no second one was made.
+  await expect(page.getByTestId('messages')).toContainText(/Do DEV-\d+: Write release notes/);
+  const side = page.getByRole('list', { name: /^Sessions of/ });
+  const row = side.getByRole('listitem').filter({ hasText: /DEV-\d+ Write release notes/ });
+  await expect(row).toHaveCount(1);
+  await expect(page.locator('.claude-plan')).toContainText('Write release notes');
+
+  // Once the task is done its session is folded, but still there.
+  const headers = { 'x-devhub-token': E2E_TOKEN };
+  const board = await (await page.request.get('/api/tasks/board', { headers })).json();
+  const task = board.tasks.find((x: { title: string }) => x.title === 'Write release notes');
+  const setStatus = async (id: string, name: string) => {
+    const option = { id, name, color: 'green' };
+    const res = await page.request.patch(`/api/tasks/pages/${task.id}`, {
+      headers,
+      data: { propId: 'p-status', value: { type: 'status', option } },
+    });
+    expect(res.ok()).toBe(true);
+  };
+  const before = task.props['p-status'].option;
+  await setStatus('st-done', 'Done');
+  await page.getByRole('button', { name: '+ New session' }).click();
+  const fold = side.getByRole('button', { name: 'Finished tasks (1)' });
+  await expect(fold).toHaveAttribute('aria-expanded', 'false');
+  await expect(row).toHaveCount(0);
+  await fold.click();
+  await row.getByRole('button').first().click();
+  await expect(page.getByTestId('messages')).toContainText('Write release notes');
+  await setStatus(before.id, before.name);
+
+  // A fresh session is still one click further.
+  await page.goto('/tasks');
+  await card.click();
+  await drawer.getByRole('button', { name: 'Start over in a new session' }).click();
+  await expect(drawer.getByRole('button', { name: 'Start this task' })).toBeEnabled();
 });
 
 test('cross-links and Cmd+K find the started task, its branch and session', async ({ page }) => {
@@ -456,8 +506,9 @@ test('cross-links and Cmd+K find the started task, its branch and session', asyn
   await related.getByRole('button', { name: /Claude session/ }).click();
   await expect(page.getByTestId('page-claude')).toBeVisible();
   // The session links back to its task.
-  const chip = page.getByTestId('xlink-task');
-  await expect(chip).toContainText('Write release notes', { timeout: 10_000 });
+  const chip = page.getByTestId('chat').getByTestId('xlink-task');
+  await expect(chip).toHaveText(/^DEV-\d+$/, { timeout: 10_000 });
+  await expect(page.locator('.chat-title')).toContainText(/DEV-\d+ Write release notes/);
   await chip.click();
   await expect(page.getByTestId('task-drawer')).toContainText('Write release notes');
   await page.keyboard.press('Escape');

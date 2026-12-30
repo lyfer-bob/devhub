@@ -56,38 +56,94 @@ pub fn each_line(file: impl std::io::Read, mut each: impl FnMut(&str, usize)) ->
     Ok(())
 }
 
-/// Local days (YYYY-MM-DD) on which a person typed into this transcript. Tool results, meta
-/// entries, sidechains, slash-command echoes and task notifications don't count: those can
-/// arrive by themselves long after the work (e.g. "background command stopped").
-pub fn prompt_days(transcript: &str) -> std::collections::BTreeSet<String> {
-    use serde_json::Value;
+/// What one local day of a transcript says about the work in it.
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PromptDay {
+    /// A person typed something.
+    pub typed: bool,
+    /// The task ids a prompt names (`UTF-8` looks like one too) and how many tools Claude used from
+    /// there to the next such prompt, in order. What comes before the first one names nothing.
+    pub named: Vec<(Vec<String>, u32)>,
+    /// Git branches the session was on.
+    pub branches: std::collections::BTreeSet<String>,
+}
+pub type PromptDays = std::collections::BTreeMap<String, PromptDay>;
+
+static TASK_KEY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"[A-Z][A-Z0-9]*-\d+").unwrap());
+
+/// Things in `text` that look like a task id ("DEV-142"), upper case; not pieces of a longer code
+/// such as a file's UUID.
+pub fn task_keys(text: &str) -> Vec<String> {
+    let up = text.to_uppercase();
+    let edge = |c: Option<char>| !c.is_some_and(|c| c.is_ascii_alphanumeric());
+    let whole = |m: &regex::Match| edge(up[..m.start()].chars().next_back()) && edge(up[m.end()..].chars().next());
+    TASK_KEY.find_iter(&up).filter(whole).map(|m| m.as_str().to_string()).collect()
+}
+
+/// What a person typed in this entry. Tool results, meta entries, sidechains, slash-command echoes,
+/// task notifications and the summary of a compacted chat are None: nobody typed those, and some
+/// arrive long after the work (e.g. "background command stopped").
+fn typed_text(e: &serde_json::Value) -> Option<String> {
     let typed = |t: &str| {
         let t = t.trim_start();
         !t.is_empty() && !t.starts_with('<')
     };
-    let mut days = std::collections::BTreeSet::new();
+    if e["type"] != "user" || e["isMeta"] == true || e["isSidechain"] == true || e["isCompactSummary"] == true {
+        return None;
+    }
+    match &e["message"]["content"] {
+        serde_json::Value::String(t) => typed(t).then(|| t.clone()),
+        serde_json::Value::Array(parts) => {
+            let texts: Vec<&str> = parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).filter(|t| typed(t)).collect();
+            let file = parts.iter().any(|p| p["type"] == "image" || p["type"] == "document");
+            (file || !texts.is_empty()).then(|| texts.join("\n"))
+        }
+        _ => None,
+    }
+}
+
+/// When a prompt was typed and the task ids it names (prompts that name none are left out).
+pub fn named_tasks(transcript: &str) -> Vec<(jiff::Timestamp, Vec<String>)> {
+    let entry = |line: &str| {
+        let e: serde_json::Value = serde_json::from_str(line).ok()?;
+        let keys = task_keys(&typed_text(&e)?);
+        Some((crate::dates::parse_instant(e["timestamp"].as_str()?)?, keys)).filter(|x| !x.1.is_empty())
+    };
+    transcript.lines().filter(|l| l.contains("\"user\"")).filter_map(entry).collect()
+}
+
+/// Add what this piece of a transcript says to `days` (key: local day, YYYY-MM-DD).
+pub fn prompt_days(transcript: &str, days: &mut PromptDays) {
+    use serde_json::Value;
     for line in transcript.lines() {
         let Ok(e) = serde_json::from_str::<Value>(line) else { continue };
-        if e["type"] != "user" || e["isMeta"] == true || e["isSidechain"] == true {
+        let Some(t) = e["timestamp"].as_str().and_then(crate::dates::parse_instant) else { continue };
+        let text = typed_text(&e);
+        let branch = e["gitBranch"].as_str().filter(|b| !b.is_empty());
+        let own = e["type"] == "assistant" && e["isSidechain"] != true;
+        let parts = e["message"]["content"].as_array().filter(|_| own).into_iter().flatten();
+        let tools = parts.filter(|p| p["type"] == "tool_use").count() as u32;
+        if text.is_none() && branch.is_none() && tools == 0 {
             continue;
         }
-        let by_person = match &e["message"]["content"] {
-            Value::String(t) => typed(t),
-            Value::Array(parts) => parts.iter().any(|p| match p["type"].as_str() {
-                Some("text") => p["text"].as_str().is_some_and(typed),
-                Some("image") | Some("document") => true,
-                _ => false,
-            }),
-            _ => false,
-        };
-        if !by_person {
-            continue;
+        let day = days.entry(crate::dates::day_of(t)).or_default();
+        if let Some(b) = branch.filter(|b| !day.branches.contains(*b)) {
+            day.branches.insert(b.to_string());
         }
-        if let Some(t) = e["timestamp"].as_str().and_then(crate::dates::parse_instant) {
-            days.insert(crate::dates::day_of(t));
+        if let Some(text) = text {
+            day.typed = true;
+            let keys = task_keys(&text);
+            if !keys.is_empty() && day.named.last().is_none_or(|l| l.0 != keys) {
+                day.named.push((keys, 0));
+            }
+        }
+        if tools > 0 {
+            if day.named.is_empty() {
+                day.named.push((vec![], 0));
+            }
+            day.named.last_mut().unwrap().1 += tools;
         }
     }
-    days
 }
 
 /// When which file below `root` was edited in this transcript (paths relative to the project, also
@@ -141,9 +197,16 @@ mod tests {
             v["timestamp"] = at(d).into();
             v.to_string()
         };
+        let tools = |n: usize, sub: bool| line("2026-12-14", serde_json::json!({ "type": "assistant", "isSidechain": sub, "message": { "content": vec![serde_json::json!({ "type": "tool_use" }); n] } }));
         let t = [
             line("2026-12-14", serde_json::json!({ "type": "user", "message": { "content": "fix the QC queue" } })),
             line("2026-12-14", serde_json::json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": "ok" }] } })),
+            tools(1, false),
+            line("2026-12-14", serde_json::json!({ "type": "user", "gitBranch": "main", "message": { "content": "do dev-141, files are UTF-8" } })),
+            tools(2, false),
+            tools(5, true),
+            line("2026-12-14", serde_json::json!({ "type": "user", "message": { "content": "now DEV-142 like DEV-141" } })),
+            line("2026-12-15", serde_json::json!({ "type": "user", "isCompactSummary": true, "message": { "content": "This session is being continued… DEV-199" } })),
             // Tool results and an automatic notification on another day: not work.
             line("2026-12-15", serde_json::json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "content": "done" }] } })),
             line("2026-12-15", serde_json::json!({ "type": "user", "message": { "content": "<task-notification>\n<status>stopped</status>" } })),
@@ -155,8 +218,23 @@ mod tests {
             "not json".to_string(),
         ]
         .join("\n");
-        let days: Vec<String> = prompt_days(&t).into_iter().collect();
+        let mut all = PromptDays::new();
+        prompt_days(&t, &mut all);
+        let days: Vec<&String> = all.iter().filter(|d| d.1.typed).map(|d| d.0).collect();
         assert_eq!(days, ["2026-12-14", "2026-12-16"]);
+        let keys = |l: &[&str]| l.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+        assert_eq!(all["2026-12-14"].named, [(vec![], 1), (keys(&["DEV-141", "UTF-8"]), 2), (keys(&["DEV-142", "DEV-141"]), 0)]);
+        assert_eq!(all["2026-12-14"].branches.iter().collect::<Vec<_>>(), ["main"]);
+        assert_eq!(named_tasks(&t).len(), 2);
+    }
+
+    #[test]
+    fn task_keys_in_text() {
+        let keys = |t: &str| task_keys(t).join(" ");
+        assert_eq!(keys("ทำ DEV-141ต่อ แล้ว dev-142, (AB2-7)"), "DEV-141 DEV-142 AB2-7");
+        assert_eq!(keys("feature/DEV-141-fix DEV-1 DEV-2 x_DEV-3_y"), "DEV-141 DEV-1 DEV-2 DEV-3");
+        // Pieces of a UUID or a longer code are not ids.
+        assert_eq!(keys("f33084ec-ada5-4fcc-9c2b-008d3465d242 DEV-12a DEV- -12"), "");
     }
 
     #[test]

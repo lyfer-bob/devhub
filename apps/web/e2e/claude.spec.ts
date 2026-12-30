@@ -553,6 +553,22 @@ test('answers are formatted, in both themes, and their links open', async ({ pag
   await expect(page.getByText('File not found: missing.ts')).toBeVisible();
 });
 
+test('a new session is in the list from its first second', async ({ page }) => {
+  // Claude Code has it in its own list only later.
+  await page.route(/\/projects\/\d+\/sessions$/, (r) => r.fulfill({ json: [] }));
+  await page.goto(`/claude#token=${E2E_TOKEN}`);
+  await openProject(page);
+  await expect(page.getByText('No sessions yet')).toBeVisible();
+  await page.getByRole('button', { name: '+ New session' }).click();
+  await send(page, 'slow pnpm check');
+  await expect(page.getByRole('listitem')).toHaveText([/slow pnpm check/]);
+  await expect(page.getByText('No sessions yet')).toHaveCount(0);
+  // Stopped for sure: a run left working would keep Claude Code from being updated.
+  const stop = page.getByTestId('chat').getByRole('button', { name: 'Stop', exact: true });
+  await stop.first().click();
+  await expect(stop).toHaveCount(0);
+});
+
 test('tool calls in a row are one line that opens; what is open stays open', async ({ page }) => {
   const tool = (id: string, name: string, input: object, more = {}) => ({
     kind: 'tool',

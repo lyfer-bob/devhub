@@ -15,6 +15,39 @@ export const errMsg = (e: unknown) =>
       ? e.message
       : t('Error', 'ผิดพลาด');
 
+/** What a session is called until Claude Code has a title for it: how its first message starts. */
+export function firstLine(items: ChatItem[] | undefined) {
+  const first = items?.find((i) => i.kind === 'user');
+  return (first?.kind === 'user' && first.text.trim().split('\n')[0]) || 'session';
+}
+
+/** How many sessions the list shows before the rest folds away. */
+export const RECENT = 8;
+
+/**
+ * One session per task adds up, so the list keeps what is worked on: sessions of finished tasks
+ * and all but the newest others are folded, never removed. `keep`: running, or open right now.
+ */
+export function groupSessions<S extends { id: string }>(
+  sessions: S[],
+  finished: (s: S) => boolean,
+  keep: (s: S) => boolean,
+) {
+  const recent: S[] = [];
+  const done: S[] = [];
+  const older: S[] = [];
+  let shown = 0;
+  for (const s of sessions) {
+    if (finished(s)) (keep(s) ? recent : done).push(s);
+    else if (shown++ < RECENT || keep(s)) recent.push(s);
+    else older.push(s);
+  }
+  // A heading for one or two costs as much room as they do.
+  if (older.length <= 2)
+    return { recent: sessions.filter((s) => !done.includes(s)), done, older: [] };
+  return { recent, done, older };
+}
+
 export function fmtTokens(n: number) {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1000) return `${Math.round(n / 1000)}k`;

@@ -1223,6 +1223,16 @@ fn commit(t: &T, branch: &str, file: &str, msg: &str, at: &str) {
     git(&dir, &["add", "-A"], None);
     git(&dir, &["-c", "user.email=dev@example.com", "commit", "-q", "-m", msg], Some(at));
 }
+/// Claude Code's folder, one for all tests here (it comes from the environment); each test has its
+/// own project in it.
+fn claude_dir() -> std::path::PathBuf {
+    static DIR: std::sync::LazyLock<tempfile::TempDir> = std::sync::LazyLock::new(|| {
+        let d = tempfile::tempdir().unwrap();
+        std::env::set_var("CLAUDE_CONFIG_DIR", d.path());
+        d
+    });
+    DIR.path().to_path_buf()
+}
 const IMAGE_BLOCK: &str = "eeeeeeee-0000-4000-8000-000000000001";
 const AUTH: &str = "feature/DEV-141-refactor-auth";
 
@@ -1287,8 +1297,7 @@ async fn insist(t: &T, now: &str) {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_report_holds_coding_in_work_hours_and_named_overtime_only() {
     let t = team().await;
-    let claude = t._d.path().join("claude");
-    std::env::set_var("CLAUDE_CONFIG_DIR", &claude);
+    let claude = claude_dir();
     let (export, node) = ("feature/DEV-143-export", "feature/DEV-144-node");
     // DEV-143 has 2 h overtime on Wednesday the 2nd; nothing says the evening of the 4th is.
     // "FAIL": Claude refuses, so the report lists the commits themselves.
@@ -1501,4 +1510,77 @@ async fn a_holiday_from_the_settings_file_is_no_working_day() {
     assert!(after["lastWorkDay"].as_str().unwrap() < day.as_str(), "{after}");
     let pts = |v: &Value| v["capacity"]["points"].as_f64().unwrap();
     assert_eq!(pts(&before) - pts(&after), 2.0);
+}
+
+/// Tasks cut from each other's branches, all done in one long Claude session: every commit and every
+/// day of the session counts for its own task only.
+#[tokio::test(flavor = "multi_thread")]
+async fn stacked_branches_and_one_long_session_count_for_the_right_task() {
+    let t = team().await;
+    let claude = claude_dir();
+    let (export, node) = ("feature/DEV-143-export", "feature/DEV-144-node");
+    let dir = t._d.path().join("repo");
+    commit(&t, AUTH, "a.ts", "no task named", "2026-12-02T10:00:00");
+    git(&dir, &["branch", export, AUTH], None);
+    commit(&t, export, "b.ts", "task DEV-143 - export", "2026-12-02T14:00:00");
+    git(&dir, &["branch", node, export], None);
+    commit(&t, node, "c.ts", "task DEV-144 - node", "2026-12-04T20:00:00");
+
+    let path = dunce::canonicalize(&dir).unwrap().to_string_lossy().into_owned();
+    let (_, p) = call(&t.c, "POST", "/claude/projects", Some(json!({ "path": path }))).await;
+    // The fake Claude has one session per project.
+    let list = call(&t.c, "GET", &format!("/claude/projects/{}/sessions", p["id"]), None).await.1;
+    let sid = list[0]["id"].as_str().unwrap().to_string();
+    let folder = claude.join("projects").join(path.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>());
+    std::fs::create_dir_all(&folder).unwrap();
+    let at = |d: &str, hm: &str| {
+        let t: jiff::civil::DateTime = format!("2026-12-{d}T{hm}:00").parse().unwrap();
+        t.to_zoned_datetime(jiff::tz::TimeZone::system()).unwrap().timestamp().to_string()
+    };
+    // The branch in the transcript is the last one all along, like after a compaction.
+    let say = |d: &str, hm: &str, text: &str| json!({ "type": "user", "uuid": format!("{d}{hm}"), "sessionId": sid, "cwd": path, "gitBranch": node,
+        "timestamp": at(d, hm), "message": { "role": "user", "content": text } }).to_string() + "\n";
+    let edit = |d: &str, hm: &str, file: &str| json!({ "type": "assistant", "timestamp": at(d, hm), "message": { "content": [
+        { "type": "tool_use", "name": "Edit", "input": { "file_path": format!("{path}/{file}") } }] } }).to_string() + "\n";
+    // On the 2nd "go on" comes before a named task: the day is the named one's.
+    let text = say("01", "10:00", "do DEV-141 step by step") + &say("02", "11:00", "go on") + &say("02", "13:00", "do DEV-143 now")
+        + &say("04", "09:00", "do DEV-143, the rest") + &edit("04", "09:10", "src/export.ts")
+        + &say("04", "09:30", "now DEV-144") + &edit("04", "09:40", "docs/node.md");
+    std::fs::write(folder.join(format!("{sid}.jsonl")), text).unwrap();
+
+    let id_of = |page: &str| -> String {
+        let data: String = t.c.db.conn().query_row("SELECT data FROM notion_pages WHERE id = ?1", [page], |r| r.get(0)).unwrap();
+        ["DEV-141", "DEV-143", "DEV-144"].into_iter().find(|k| data.contains(&format!("\"{}\"", &k[4..])) || data.contains(k)).unwrap_or("?").to_string()
+    };
+    let rows = |kind: &str| -> Vec<(String, String)> {
+        let list: Vec<(String, String)> = t.c.db.conn()
+            .prepare("SELECT date, page_id FROM activity WHERE kind = ?1 AND date >= '2026-12-01' ORDER BY date").unwrap()
+            .query_map([kind], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().collect::<Result<_, _>>().unwrap();
+        let mut v: Vec<_> = list.into_iter().map(|(d, p)| (d[8..].to_string(), id_of(&p))).collect();
+        v.sort();
+        v
+    };
+    // Twice: a scan replaces what an older one got wrong, and doing it again changes nothing.
+    let wrong: String = t.c.db.conn().query_row("SELECT id FROM notion_pages WHERE data LIKE '%Refactor auth%'", [], |r| r.get(0)).unwrap();
+    t.c.db.conn().execute("INSERT INTO activity (date, page_id, kind, ref) VALUES ('2026-12-04', ?1, 'session', ?2)", [&wrong, &sid]).unwrap();
+    for _ in 0..2 {
+        assert_eq!(call(&t.c, "POST", "/dashboard/rescan", None).await.0, 200);
+        let own = |l: &[(&str, &str)]| l.iter().map(|x| (x.0.to_string(), x.1.to_string())).collect::<Vec<_>>();
+        assert_eq!(rows("commit"), own(&[("01", "DEV-141"), ("01", "DEV-141"), ("02", "DEV-141"), ("02", "DEV-141"), ("02", "DEV-143"), ("04", "DEV-144")]));
+        assert_eq!(rows("session"), own(&[("01", "DEV-141"), ("02", "DEV-143"), ("04", "DEV-143"), ("04", "DEV-144")]));
+    }
+    // The daily report: Claude wrote code for DEV-143 only, for DEV-144 a document.
+    pair_phone(&t).await;
+    daily(&t, "en", "2026-11-01 00:00").await;
+    t.c.db.conn().execute("DELETE FROM activity WHERE kind = 'commit'", []).unwrap();
+    devhub_core::telegram::daily::check(&t.c, "2026-12-04 17:00").await.unwrap();
+    let r = reports(&t).await.pop().unwrap();
+    assert!(r.contains("04/12/2026") && r.contains("DEV-143") && !r.contains("DEV-144"), "{r}");
+    t.c.telegram.stop(&t.c).await;
+
+    // A session linked to a task ("Start this task") is that task's, whatever is named in it.
+    t.c.db.conn().execute("INSERT INTO task_links (page_id, session_id, updated_at) VALUES (?1, ?2, '2026-12-04')", [&wrong, &sid]).unwrap();
+    assert_eq!(call(&t.c, "POST", "/dashboard/rescan", None).await.0, 200);
+    let days = |d: &str| (d.to_string(), "DEV-141".to_string());
+    assert_eq!(rows("session"), [days("01"), days("02"), days("04")]);
 }

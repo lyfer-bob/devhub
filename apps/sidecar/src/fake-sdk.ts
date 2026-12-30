@@ -29,6 +29,7 @@ const execFileP = promisify(execFile);
 //   "read <file>"                   Read tool (auto-allowed, but hooks still run)
 //   "plan"                          TodoWrite with three steps
 //   "ask" / "ask many" / "ask long" AskUserQuestion (asks the user in every mode, as the real one)
+//   "system prompt"                 what DevHub adds to Claude Code's own system prompt
 //   anything else                   a streamed text reply
 
 /** Marks a command the fake classifier leaves to the user. */
@@ -127,17 +128,20 @@ export function createFakeSdk(opts: { seedTerminalSession?: boolean } = {}) {
     sessions,
     async listSessions({ dir }) {
       seed(dir);
-      return [...sessions.values()]
-        .filter((s) => s.dir === dir)
-        .map((s): SDKSessionInfo => ({
-          sessionId: s.id,
-          summary: s.customTitle ?? s.title,
-          lastModified: s.lastModified,
-          createdAt: s.createdAt,
-          ...(s.customTitle ? { customTitle: s.customTitle } : {}),
-          ...(s.tag ? { tag: s.tag } : {}),
-          cwd: s.dir,
-        }));
+      return (
+        [...sessions.values()]
+          // Without a message there is no transcript (the model list opens Claude Code too).
+          .filter((s) => s.dir === dir && s.entries.length)
+          .map((s): SDKSessionInfo => ({
+            sessionId: s.id,
+            summary: s.customTitle ?? s.title,
+            lastModified: s.lastModified,
+            createdAt: s.createdAt,
+            ...(s.customTitle ? { customTitle: s.customTitle } : {}),
+            ...(s.tag ? { tag: s.tag } : {}),
+            cwd: s.dir,
+          }))
+      );
     },
     async getSessionMessages(id, { sessionStore }) {
       const stored = await sessionStore?.load({ projectKey: '', sessionId: id });
@@ -374,7 +378,12 @@ function fakeQuery(
       if (!session.title) session.title = text.slice(0, 80);
       record('user', { role: 'user', content });
       const mid = `msg_${randomUUID().slice(0, 12)}`;
-      const reply = `Got it: ${text}${images ? ` (images: ${images})` : ''}`;
+      const sys = options.systemPrompt;
+      const added = typeof sys === 'object' && 'append' in sys ? sys.append : '';
+      const reply =
+        text === 'system prompt'
+          ? `Added: ${added}`
+          : `Got it: ${text}${images ? ` (images: ${images})` : ''}`;
       // Streamed text block.
       yield {
         type: 'stream_event',

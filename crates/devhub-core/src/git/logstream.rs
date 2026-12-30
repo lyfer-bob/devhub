@@ -62,7 +62,7 @@ impl LogStream {
             notify: Notify::new(),
             cancel: tokio_util::sync::CancellationToken::new(),
         });
-        let mut cmd = exec::command(cwd, &["log", "--all", "--topo-order", LOG_FORMAT]);
+        let mut cmd = exec::command(cwd, &["log", super::service::NO_UNDO, "--all", "--topo-order", LOG_FORMAT]);
         let cwd = cwd.to_path_buf();
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let s = me.clone();

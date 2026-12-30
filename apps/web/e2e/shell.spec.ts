@@ -19,7 +19,16 @@ test('nothing opens by itself on a fresh start', async ({ page }) => {
 test('a very long session title is cut, Home never scrolls sideways', async ({ page }) => {
   await page.route(/\/claude\/projects$/, (r) =>
     r.fulfill({
-      json: [{ id: 1, name: 'acme', path: '/tmp/acme', addedAt: '2026-12-01', untrusted: [] }],
+      json: [
+        {
+          id: 1,
+          name: 'acme',
+          path: '/tmp/acme',
+          addedAt: '2026-12-01',
+          untrusted: [],
+          rules: false,
+        },
+      ],
     }),
   );
   await page.route(/\/claude\/projects\/1\/sessions$/, (r) =>

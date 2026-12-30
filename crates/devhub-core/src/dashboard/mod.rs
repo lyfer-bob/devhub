@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::time::Instant;
 
+use crate::claude::files::{self, PromptDays};
 use crate::dates::{self, parse_day};
 use crate::http::Body;
 use crate::notion::types::{
@@ -493,39 +494,90 @@ pub async fn snapshot(core: &Core) -> R<()> {
 
 // --- commits and Claude sessions ---------------------------------------------------------
 
-static TASK_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([A-Z][A-Z0-9]*-\d+)").unwrap());
+/// "DEV-142" → page id.
+fn page_ids(b: &Board) -> HashMap<String, String> {
+    let Some(p) = &b.mapping.tasks.task_id else { return HashMap::new() };
+    let ids = b.tasks.iter().map(|t| (prop_text(t.props.get(p)).to_uppercase(), t.id.clone()));
+    ids.filter(|x| !x.0.is_empty()).collect()
+}
+
+/// The first of `keys` that is a task of the board.
+fn first_task(id_of: &HashMap<String, String>, keys: &[String]) -> Option<String> {
+    keys.iter().find_map(|k| id_of.get(k).cloned())
+}
+
+/// A commit's day, subject, and the task branches that hold it (commits on the branch, page).
+type Held = (String, String, Vec<(usize, String)>);
+
+/// The one task a commit was made for: the one its subject names, else the smallest branch that
+/// holds it (the others were cut from there later).
+fn commit_task(id_of: &HashMap<String, String>, subject: &str, on: Vec<(usize, String)>) -> Option<String> {
+    let named = files::task_keys(subject).into_iter().filter_map(|k| id_of.get(&k)).find(|p| on.iter().any(|o| o.1 == **p));
+    named.cloned().or_else(|| on.into_iter().min().map(|o| o.1))
+}
+
+/// Which tasks a session worked on, per day someone typed into it. A prompt that names a task starts
+/// work on it, and "go on" stays with it, also on the next day. A task counts when Claude did at
+/// least a tenth of what it did for the busiest one that day, so "set DEV-1 to done" on the side does
+/// not. With no task named so far, the branches of that day tell. None: nothing tells.
+fn session_tasks(days: &PromptDays, id_of: &HashMap<String, String>, branch_task: impl Fn(&str) -> Option<String>) -> Vec<(String, Option<Vec<String>>)> {
+    let mut now: Option<String> = None;
+    let mut out = vec![];
+    for (day, d) in days.iter().filter(|d| d.1.typed) {
+        let mut done: BTreeMap<String, u32> = now.iter().map(|p| (p.clone(), 0)).collect();
+        let before = now.clone();
+        for (keys, tools) in &d.named {
+            now = first_task(id_of, keys).or(now);
+            if let Some(p) = &now {
+                *done.entry(p.clone()).or_default() += tools;
+            }
+        }
+        let most = done.values().max().copied().unwrap_or(0);
+        if most == 0 && done.len() > 1 {
+            // Only talk: about the tasks named that day.
+            let again = |p: &String| d.named.iter().any(|k| first_task(id_of, &k.0).as_ref() == Some(p));
+            done.retain(|p, _| Some(p) != before.as_ref() || again(p));
+        }
+        let mut pages: Vec<String> = done.into_iter().filter(|x| x.1 * 10 >= most).map(|x| x.0).collect();
+        if pages.is_empty() {
+            pages = d.branches.iter().filter_map(|b| branch_task(b)).collect();
+            pages.sort();
+            pages.dedup();
+        }
+        out.push((day.clone(), (!pages.is_empty() || !d.branches.is_empty()).then_some(pages)));
+    }
+    out
+}
 
 fn ms_day(ms: f64) -> Option<String> {
     Timestamp::from_millisecond(ms as i64).ok().map(dates::day_of)
 }
 
 /// Prompt days of a session's transcript, re-read only when the file changes.
-fn prompt_days_of(core: &Core, project_path: &str, sid: &str) -> Option<HashSet<String>> {
-    use crate::claude::files;
+fn prompt_days_of(core: &Core, project_path: &str, sid: &str) -> Option<PromptDays> {
     let config = files::config_dir()?;
     let file = files::session_files(&config, project_path, sid).into_iter().next()?;
-    read_prompt_days(&core.db.conn(), &file)
+    read_prompt_days(|| core.db.conn(), &file)
 }
 
-/// Prompt days of one transcript, reading only the bytes added since the last call.
-fn read_prompt_days(db: &rusqlite::Connection, file: &std::path::Path) -> Option<HashSet<String>> {
-    use crate::claude::files;
+/// Prompt days of one transcript, reading only the bytes added since the last call. The database is
+/// not held while reading: a first read of a long session takes seconds, and the app needs it.
+fn read_prompt_days<C: std::ops::Deref<Target = rusqlite::Connection>>(db: impl Fn() -> C, file: &std::path::Path) -> Option<PromptDays> {
     use rusqlite::OptionalExtension;
     use std::io::{Read, Seek, SeekFrom};
     let key = file.to_string_lossy().to_string();
     let len = std::fs::metadata(file).ok()?.len();
-    let seen: Option<(i64, String)> = db
+    let seen: Option<(i64, String)> = db()
         .query_row("SELECT read_to, days FROM claude_prompt_days WHERE file = ?1", [&key], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })
         .optional()
         .ok()?;
     // Transcripts only grow; a shorter file was replaced, so read it again from the start.
-    let (from, mut days): (u64, HashSet<String>) = match seen {
-        Some((to, d)) if (to as u64) <= len => {
-            (to as u64, serde_json::from_str::<HashSet<String>>(&d).unwrap_or_default())
-        }
-        _ => (0, HashSet::new()),
+    // The same for what an older DevHub kept (a list of days, without the tasks).
+    let (from, mut days) = match seen.map(|(to, d)| (to as u64, serde_json::from_str::<PromptDays>(&d))) {
+        Some((to, Ok(d))) if to <= len => (to, d),
+        _ => (0, PromptDays::new()),
     };
     if from == len {
         return Some(days);
@@ -538,15 +590,14 @@ fn read_prompt_days(db: &rusqlite::Connection, file: &std::path::Path) -> Option
     files::each_line(f.take(len - from), |line, bytes| {
         if line.ends_with('\n') {
             whole += bytes;
-            days.extend(files::prompt_days(line));
+            files::prompt_days(line, &mut days);
         }
     })
     .ok()?;
-    let list: Vec<&String> = { let mut v: Vec<&String> = days.iter().collect(); v.sort(); v };
-    let _ = db.execute(
+    let _ = db().execute(
         "INSERT INTO claude_prompt_days (file, read_to, days) VALUES (?1, ?2, ?3)
          ON CONFLICT(file) DO UPDATE SET read_to = excluded.read_to, days = excluded.days",
-        (&key, (from + whole as u64) as i64, serde_json::to_string(&list).unwrap_or_default()),
+        (&key, (from + whole as u64) as i64, serde_json::to_string(&days).unwrap_or_default()),
     );
     Some(days)
 }
@@ -585,15 +636,7 @@ async fn do_scan(core: &Core) -> R<()> {
     let Some(b) = board(core).await? else {
         return Ok(());
     };
-    let mut id_of: HashMap<String, String> = HashMap::new(); // "DEV-142" → page id
-    if let Some(p) = &b.mapping.tasks.task_id {
-        for t in &b.tasks {
-            let id = prop_text(t.props.get(p));
-            if !id.is_empty() {
-                id_of.insert(id.to_uppercase(), t.id.clone());
-            }
-        }
-    }
+    let id_of = page_ids(&b);
     let links: Vec<(String, Option<String>, Option<String>)> = {
         let c = core.db.conn();
         let mut st = c.prepare("SELECT page_id, branch, session_id FROM task_links")?;
@@ -611,10 +654,7 @@ async fn do_scan(core: &Core) -> R<()> {
         if let Some(p) = by_branch.get(branch) {
             return Some(p.to_string());
         }
-        let up = branch.to_uppercase();
-        TASK_KEY
-            .captures_iter(&up)
-            .find_map(|m| id_of.get(&m[1]).cloned())
+        first_task(&id_of, &files::task_keys(branch))
     };
 
     let projects: Vec<Value> = crate::claude::Claude::projects(core)
@@ -651,6 +691,10 @@ async fn do_scan(core: &Core) -> R<()> {
             let base = ["main", "master", "develop"]
                 .into_iter()
                 .find(|h| heads.contains(h));
+            // A branch cut from another task's branch (or from a release branch with finished tasks)
+            // holds their commits too, so first collect who has what: commit → day, subject, and
+            // the task branches with it as (size, page).
+            let mut held: HashMap<String, Held> = HashMap::new();
             for h in &heads {
                 let Some(page) = branch_task(Some(h)) else {
                     continue;
@@ -665,7 +709,7 @@ async fn do_scan(core: &Core) -> R<()> {
                     rf.as_str(),
                     "--no-merges",
                     since_arg.as_str(),
-                    "--format=%H%x09%aI%x09%an%x09%ae",
+                    "--format=%H%x09%aI%x09%an%x09%ae%x09%s",
                 ];
                 let not_ref = base.map(|b| format!("refs/heads/{b}"));
                 if let Some(n) = &not_ref {
@@ -673,8 +717,9 @@ async fn do_scan(core: &Core) -> R<()> {
                 }
                 args.push("--");
                 let out = crate::git::exec::run(p, &args).await?;
+                let size = out.lines().count();
                 for line in out.lines() {
-                    let mut f = line.split('\t');
+                    let mut f = line.splitn(5, '\t');
                     let (Some(sha), Some(at)) = (f.next(), f.next()) else {
                         continue;
                     };
@@ -690,8 +735,14 @@ async fn do_scan(core: &Core) -> R<()> {
                     let Some(t) = dates::parse_instant(at) else {
                         continue;
                     };
-                    let day = dates::day_of(t);
-                    found.insert((day, page.clone(), sha.to_string()));
+                    let subject = f.next().unwrap_or("");
+                    let c = held.entry(sha.to_string()).or_insert_with(|| (dates::day_of(t), subject.to_string(), vec![]));
+                    c.2.push((size, page.clone()));
+                }
+            }
+            for (sha, (day, subject, on)) in held {
+                if let Some(page) = commit_task(&id_of, &subject, on) {
+                    found.insert((day, page, sha));
                 }
             }
             Ok(())
@@ -730,39 +781,44 @@ async fn do_scan(core: &Core) -> R<()> {
         let list = core.claude.sessions(core, pid).await.unwrap_or_default();
         for s in list {
             let sid = s["id"].as_str().unwrap_or("");
-            let page = session_links
-                .get(sid)
-                .map(|p| p.to_string())
-                .or_else(|| branch_task(s["gitBranch"].as_str()))
-                .or_else(|| {
-                    s["tag"]
-                        .as_str()
-                        .and_then(|t| id_of.get(&t.to_uppercase()).cloned())
-                });
-            let Some(page) = page else { continue };
+            let linked = session_links.get(sid).map(|p| p.to_string());
+            let tag = s["tag"].as_str().and_then(|t| id_of.get(&t.to_uppercase()).cloned());
+            // When the transcript does not tell the task of a day.
+            let page = linked.clone().or_else(|| branch_task(s["gitBranch"].as_str())).or(tag.clone());
             // Days someone typed into the session (from its transcript). Without the file, the
             // first and last activity dates as before.
             let typed = p["path"].as_str().and_then(|path| prompt_days_of(core, path, sid));
-            let days: HashSet<String> = match typed {
+            let rows: HashSet<(String, String)> = match typed {
                 Some(days) => {
-                    // Replace what was logged from file dates before (e.g. a lone notification).
+                    let mut rows = HashSet::new();
+                    for (day, pages) in session_tasks(&days, &id_of, |b| branch_task(Some(b))) {
+                        let pages = match (&linked, pages) {
+                            (Some(p), _) => vec![p.clone()],
+                            (None, Some(list)) if !list.is_empty() => list,
+                            (None, Some(_)) => tag.iter().cloned().collect(),
+                            (None, None) => page.iter().cloned().collect(),
+                        };
+                        rows.extend(pages.into_iter().map(|p| (day.clone(), p)));
+                    }
+                    // Replace what was logged before (from file dates, or for the wrong task).
                     let c = core.db.conn();
                     let old: Vec<(i64, String, String)> = c
                         .prepare("SELECT id, date, page_id FROM activity WHERE kind = 'session' AND ref = ?1")?
                         .query_map([sid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
                         .collect::<Result<_, _>>()?;
-                    for (id, _, _) in old.iter().filter(|(_, d, pg)| *pg != page || !days.contains(d)) {
-                        c.execute("DELETE FROM activity WHERE id = ?1", [id])?;
+                    for (id, date, pg) in old {
+                        if !rows.contains(&(date, pg)) {
+                            c.execute("DELETE FROM activity WHERE id = ?1", [id])?;
+                        }
                     }
-                    days
+                    rows
                 }
-                None => [s["lastModified"].as_f64(), s["createdAt"].as_f64()]
-                    .into_iter()
-                    .flatten()
-                    .filter_map(ms_day)
-                    .collect(),
+                None => {
+                    let days = [s["lastModified"].as_f64(), s["createdAt"].as_f64()].into_iter().flatten().filter_map(ms_day);
+                    days.filter_map(|d| Some((d, page.clone()?))).collect()
+                }
             };
-            for d in days {
+            for (d, page) in rows {
                 log(core, &d, &page, "session", sid)?;
             }
         }
@@ -1660,7 +1716,7 @@ fn is_doc(path: &str) -> bool {
 }
 
 /// The coding on `keys` (day, task): commits from git, edits from the session transcripts.
-async fn coded(core: &Core, keys: &HashSet<(String, String)>) -> Result<HashMap<(String, String), Vec<Coded>>, String> {
+async fn coded(core: &Core, board: &Board, keys: &HashSet<(String, String)>) -> Result<HashMap<(String, String), Vec<Coded>>, String> {
     let from = keys.iter().map(|k| k.0.as_str()).min().unwrap_or("9999").to_string();
     let rows: Vec<(String, String, String, String)> = {
         let c = core.db.conn();
@@ -1671,21 +1727,26 @@ async fn coded(core: &Core, keys: &HashSet<(String, String)>) -> Result<HashMap<
         };
         read().map_err(|e| e.to_string())?
     };
+    // Every task a session worked on that day, also the ones not asked for.
+    let shared: HashSet<(String, String, String)> = rows.iter().map(|r| (r.0.clone(), r.1.clone(), r.3.clone())).collect();
     let rows: Vec<_> = rows.into_iter().filter(|r| keys.contains(&(r.0.clone(), r.1.clone()))).collect();
     let refs = |kind: &str| rows.iter().filter(|r| r.2 == kind).map(|r| r.3.clone()).collect::<HashSet<String>>();
     let commits = code_commits(core, &refs("commit")).await;
     let sids = refs("session");
     let paths: Vec<String> = crate::claude::Claude::projects(core).unwrap_or_default().into_iter().map(|p| p.path).collect();
+    let id_of = page_ids(board);
     // Transcripts can be large.
-    let edits = tokio::task::spawn_blocking(move || edits_of(&paths, &sids)).await.unwrap_or_default();
+    let edits = tokio::task::spawn_blocking(move || edits_of(&paths, &sids, &id_of)).await.unwrap_or_default();
     let mut out: HashMap<(String, String), Vec<Coded>> = HashMap::new();
     for (date, page, kind, r) in rows {
-        let list = out.entry((date.clone(), page)).or_default();
+        let list = out.entry((date.clone(), page.clone())).or_default();
         if kind == "commit" {
             list.extend(commits.get(&r).map(|(at, text)| Coded { at: *at, commit: Some(text.clone()), file: None }));
         } else {
-            let day = edits.get(&r).into_iter().flatten().filter(|e| dates::day_of(e.0) == date);
-            list.extend(day.map(|(at, f)| Coded { at: *at, commit: None, file: Some(f.clone()) }));
+            // With several tasks in one session, an edit belongs to the one named last before it.
+            let other = |task: &Option<String>| task.as_ref().is_some_and(|t| *t != page && shared.contains(&(date.clone(), t.clone(), r.clone())));
+            let day = edits.get(&r).into_iter().flatten().filter(|e| dates::day_of(e.0) == date && !other(&e.2));
+            list.extend(day.map(|(at, f, _)| Coded { at: *at, commit: None, file: Some(f.clone()) }));
         }
     }
     out.values_mut().for_each(|l| l.sort_by_key(|c| c.at));
@@ -1719,9 +1780,11 @@ async fn code_commits(core: &Core, shas: &HashSet<String>) -> HashMap<String, (T
     out
 }
 
+/// When, which file, and the task the user had named last by then (page id).
+type Edit = (Timestamp, String, Option<String>);
+
 /// Per session: when Claude edited which code file of the project.
-fn edits_of(projects: &[String], sids: &HashSet<String>) -> HashMap<String, Vec<(Timestamp, String)>> {
-    use crate::claude::files;
+fn edits_of(projects: &[String], sids: &HashSet<String>, id_of: &HashMap<String, String>) -> HashMap<String, Vec<Edit>> {
     let Some(config) = files::config_dir() else { return HashMap::new() };
     let read = |sid: &String| {
         projects.iter().find_map(|p| {
@@ -1733,10 +1796,16 @@ fn edits_of(projects: &[String], sids: &HashSet<String>) -> HashMap<String, Vec<
                 paths.extend(subs.filter(|f| f.extension().is_some_and(|x| x == "jsonl")));
             }
             let mut edits = vec![];
+            let mut named: Vec<(Timestamp, String)> = vec![];
             for f in paths.iter().filter_map(|f| std::fs::File::open(f).ok()) {
-                let _ = files::each_line(f, |line, _| edits.extend(files::edits(line, p)));
+                let _ = files::each_line(f, |line, _| {
+                    edits.extend(files::edits(line, p));
+                    named.extend(files::named_tasks(line).into_iter().filter_map(|(at, k)| Some((at, first_task(id_of, &k)?))));
+                });
             }
             edits.retain(|e| !is_doc(&e.1));
+            let task = |at: &Timestamp| named.iter().filter(|n| n.0 <= *at).max_by_key(|n| n.0).map(|n| n.1.clone());
+            let edits = edits.into_iter().map(|(at, f)| (at, f, task(&at))).collect();
             Some((sid.clone(), edits))
         })
     };
@@ -1780,7 +1849,7 @@ pub(crate) async fn my_day(core: &Core, date: &str, hours: (&str, &str), evening
     if working {
         keys.extend(d.tasks.keys().map(|p| (date.to_string(), p.clone())));
     }
-    let coded = coded(core, &keys).await?;
+    let coded = coded(core, &d.board, &keys).await?;
     let changed: HashSet<String> = {
         let c = core.db.conn();
         let read = || -> rusqlite::Result<HashSet<String>> {
@@ -2633,25 +2702,94 @@ mod tests {
             format!("{}\n", serde_json::json!({ "type": "user", "timestamp": format!("{day}T05:00:00Z"), "message": { "content": text } }))
         };
         std::fs::write(&file, line("2026-12-14", "fix it")).unwrap();
-        let days = |v: HashSet<String>| { let mut v: Vec<String> = v.into_iter().collect(); v.sort(); v };
-        assert_eq!(days(read_prompt_days(&db, &file).unwrap()), ["2026-12-14"]);
+        let days = |v: PromptDays| v.into_iter().filter(|d| d.1.typed).map(|d| d.0).collect::<Vec<String>>();
+        assert_eq!(days(read_prompt_days(|| &db, &file).unwrap()), ["2026-12-14"]);
         let read_to = || db.query_row("SELECT read_to FROM claude_prompt_days", [], |r| r.get::<_, i64>(0)).unwrap();
         let first = read_to();
         // Appended lines are read; a half-written last line waits for the next scan.
         let mut f = std::fs::OpenOptions::new().append(true).open(&file).unwrap();
         f.write_all(line("2026-12-16", "next").as_bytes()).unwrap();
         f.write_all(br#"{"type":"user","timestamp":"2026-12-17T05:00"#).unwrap();
-        assert_eq!(days(read_prompt_days(&db, &file).unwrap()), ["2026-12-14", "2026-12-16"]);
+        assert_eq!(days(read_prompt_days(|| &db, &file).unwrap()), ["2026-12-14", "2026-12-16"]);
         assert!(read_to() > first && (read_to() as u64) < std::fs::metadata(&file).unwrap().len());
         f.write_all(b"\"}\n").unwrap(); // not a person's prompt: no new day, but now fully read
-        read_prompt_days(&db, &file).unwrap();
+        read_prompt_days(|| &db, &file).unwrap();
         assert_eq!(read_to() as u64, std::fs::metadata(&file).unwrap().len());
         // A file that got shorter was replaced: read again from the start.
         std::fs::write(&file, line("2026-12-01", "new")).unwrap();
-        assert_eq!(days(read_prompt_days(&db, &file).unwrap()), ["2026-12-01"]);
+        assert_eq!(days(read_prompt_days(|| &db, &file).unwrap()), ["2026-12-01"]);
     }
 
     use super::*;
+
+    fn ids() -> HashMap<String, String> {
+        [("DEV-1", "a"), ("DEV-2", "b"), ("DEV-3", "c")].map(|(k, v)| (k.to_string(), v.to_string())).into()
+    }
+
+    #[test]
+    fn a_commit_belongs_to_one_task() {
+        let on = |l: &[(usize, &str)]| l.iter().map(|x| (x.0, x.1.to_string())).collect::<Vec<_>>();
+        let task = |subject: &str, l: &[(usize, &str)]| commit_task(&ids(), subject, on(l));
+        // The task it names, whichever branch is the smaller one; the first when it names two.
+        assert_eq!(task("task DEV-1 - x", &[(9, "a"), (3, "b")]).as_deref(), Some("a"));
+        assert_eq!(task("dev-2: x, as in DEV-1", &[(3, "a"), (9, "b")]).as_deref(), Some("b"));
+        // Names nothing, an unknown task, or one whose branch does not hold it: the smallest branch.
+        for s in ["fix", "", "DEV-99 UTF-8", "DEV-3 x"] {
+            assert_eq!(task(s, &[(9, "a"), (3, "b")]).as_deref(), Some("b"), "{s}");
+        }
+        assert_eq!(task("fix", &[]), None);
+    }
+
+    #[test]
+    fn a_session_counts_for_the_tasks_of_each_day() {
+        let work = |typed: bool, named: &[(&[&str], u32)], branches: &[&str]| files::PromptDay {
+            typed,
+            named: named.iter().map(|(k, n)| (k.iter().map(|x| x.to_string()).collect(), *n)).collect(),
+            branches: branches.iter().map(|b| b.to_string()).collect(),
+        };
+        let day = |typed: bool, named: &[&[&str]], branches: &[&str]| work(typed, &named.iter().map(|k| (*k, 0)).collect::<Vec<_>>(), branches);
+        let run = |list: Vec<files::PromptDay>| -> Vec<(String, Option<Vec<String>>)> {
+            let days: PromptDays = list.into_iter().enumerate().map(|(i, d)| (format!("2026-12-0{}", i + 1), d)).collect();
+            session_tasks(&days, &ids(), |b| first_task(&ids(), &files::task_keys(b)))
+        };
+        let got = |v: Vec<(String, Option<Vec<String>>)>| v.into_iter().map(|x| x.1.map(|p| p.join(","))).collect::<Vec<_>>();
+        let some = |s: &str| Some(s.to_string());
+        // Two tasks in a day, "go on" the next day, then another one; the branch is a stale one.
+        let v = run(vec![
+            day(true, &[&["DEV-1"], &["UTF-8", "DEV-2", "DEV-1"]], &["feature/DEV-3-x"]),
+            day(true, &[], &["feature/DEV-3-x"]),
+            day(true, &[&["DEV-1"]], &[]),
+        ]);
+        assert_eq!(got(v), [some("a,b"), some("b"), some("a")]);
+        // A status changed on the side is no work on that task; a code that is no task changes nothing.
+        let v = run(vec![work(true, &[(&["DEV-1"], 30), (&["UTF-8"], 30), (&["DEV-2"], 5), (&["DEV-3"], 6)], &[])]);
+        assert_eq!(got(v), [some("a,c")]);
+        // "Go on" with work belongs to the task before, "go on" without any does not.
+        let v = run(vec![day(true, &[&["DEV-1"]], &[]), work(true, &[(&[], 40), (&["DEV-2"], 9)], &[]), work(true, &[(&["DEV-3"], 9)], &[])]);
+        assert_eq!(got(v), [some("a"), some("a,b"), some("c")]);
+        let v = run(vec![day(true, &[&["DEV-1"]], &[]), day(true, &[&["DEV-2"], &["DEV-1"]], &[]), work(true, &[(&[], 3)], &["DEV-3"])]);
+        assert_eq!(got(v), [some("a"), some("a,b"), some("a")]);
+        // Nothing named: the branches of that day. A branch without a task: no task.
+        assert_eq!(got(run(vec![day(true, &[&["UTF-8"]], &["DEV-3", "main"]), day(true, &[], &["main"])])), [some("c"), some("")]);
+        // Nobody typed: no work, but no branch at all is "unknown", not "none".
+        let v = run(vec![day(false, &[], &["DEV-1"]), day(true, &[], &[])]);
+        assert_eq!(v, [("2026-12-02".to_string(), None)]);
+    }
+
+    /// What an older DevHub kept has no tasks in it: read again from the start.
+    #[test]
+    fn old_prompt_days_are_read_again() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE claude_prompt_days (file TEXT PRIMARY KEY, read_to INTEGER, days TEXT)").unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("s.jsonl");
+        std::fs::write(&file, "{\"type\":\"user\",\"timestamp\":\"2026-12-14T05:00:00Z\",\"message\":{\"content\":\"do DEV-1\"}}\n").unwrap();
+        let len = std::fs::metadata(&file).unwrap().len() as i64;
+        db.execute("INSERT INTO claude_prompt_days VALUES (?1, ?2, '[\"2026-12-14\"]')", (file.to_string_lossy(), len)).unwrap();
+        for _ in 0..2 {
+            assert_eq!(read_prompt_days(|| &db, &file).unwrap()["2026-12-14"].named, [(vec!["DEV-1".to_string()], 0)]);
+        }
+    }
 
     /// Logging known rows again must not touch the disk (it did, once per commit per scan).
     #[test]

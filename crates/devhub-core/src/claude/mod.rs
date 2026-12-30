@@ -135,11 +135,18 @@ pub struct Project {
 }
 
 impl Project {
+    /// The project says itself how work is done in it: Claude Code reads these files on its own.
+    pub fn has_rules(&self) -> bool {
+        let dir = std::path::Path::new(&self.path);
+        ["CLAUDE.md", ".claude/CLAUDE.md"].iter().any(|f| dir.join(f).is_file())
+    }
+
     /// `untrusted`: the files in it that need the user's word before Claude Code starts there.
     pub fn json(&self, core: &Core) -> Value {
         json!({
             "id": self.id, "path": self.path, "name": self.name, "addedAt": self.added_at,
             "untrusted": trust::pending(core, &self.path),
+            "rules": self.has_rules(),
         })
     }
 }

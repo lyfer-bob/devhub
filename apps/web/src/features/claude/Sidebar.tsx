@@ -1,6 +1,12 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { relativeTime, t, type ClaudeProject } from '@devhub/shared';
+import {
+  relativeTime,
+  t,
+  type ClaudeProject,
+  type ClaudeSession,
+  type RunInfo as ClaudeRunInfo,
+} from '@devhub/shared';
 import { Button, Icon, Input, Spinner, Tag } from '@devhub/ui';
 import { api } from '../../lib/api';
 import { FolderButton } from '../../lib/FolderButton';
@@ -8,7 +14,8 @@ import { queryClient } from '../../lib/query';
 import { toast } from '../../stores/toast';
 import { confirmAction } from '../../stores/confirm';
 import { useClaude } from './store';
-import { errMsg } from './util';
+import { errMsg, firstLine, groupSessions } from './util';
+import { taskTitle, useTaskLinks, type LinkedTask } from '../tasks/links';
 
 export const ck = {
   projects: ['claude', 'projects'] as const,
@@ -90,6 +97,44 @@ function Sessions({ project }: { project: ClaudeProject }) {
     queryFn: () => api.claude.sessions(project.id),
   });
   const newOpen = !sessionId && !runId;
+  const links = useTaskLinks().bySession;
+  const liveOf = (s: ClaudeSession) => Object.values(runs).find((r) => r.sessionId === s.id);
+  const working = (s: ClaudeSession) => {
+    const live = liveOf(s);
+    return (
+      !!live &&
+      (live.state === 'running' ||
+        live.state === 'starting' ||
+        !!live.activity.length ||
+        !!live.approvals.length)
+    );
+  };
+  // The list is read again after a turn: show a new session from its first second.
+  const items = useClaude((s) => s.items);
+  const starting = Object.values(runs)
+    .filter((r) => r.projectId === project.id && (r.state === 'starting' || r.state === 'running'))
+    .filter((r) => r.sessionId && !!q.data && !q.data.some((s) => s.id === r.sessionId))
+    .map((r): ClaudeSession => ({
+      id: r.sessionId!,
+      title: firstLine(items[r.id]),
+      lastModified: Date.now(),
+      customTitle: false,
+    }));
+  const g = groupSessions(
+    [...starting, ...(q.data ?? [])],
+    (s) => !!links.get(s.id)?.finished,
+    (s) => s.id === sessionId || working(s),
+  );
+  const row = (s: ClaudeSession) => (
+    <SessionRow
+      key={s.id}
+      pid={project.id}
+      session={s}
+      on={s.id === sessionId}
+      live={liveOf(s)}
+      task={links.get(s.id)}
+    />
+  );
   return (
     <div role="list" aria-label={t(`Sessions of ${project.name}`, `session ของ ${project.name}`)}>
       <button
@@ -104,57 +149,105 @@ function Sessions({ project }: { project: ClaudeProject }) {
         </div>
       )}
       {q.error && <div className="sess status-bad">{errMsg(q.error)}</div>}
-      {q.data?.map((s) => {
-        const live = Object.values(runs).find((r) => r.sessionId === s.id);
-        const busy = live && (live.state === 'running' || live.state === 'starting');
-        return (
-          <div key={s.id} role="listitem" className="sess-row">
-            <button
-              className={`sess${s.id === sessionId ? ' on' : ''}`}
-              onClick={() => useClaude.getState().openSession(s.id)}
-              title={s.title}
-            >
-              <span className="sess-t">
-                {busy ? (
-                  <span className="live-dot" aria-label={t('Working', 'กำลังทำงาน')} />
-                ) : live?.activity.length ? (
-                  <span
-                    className="live-dot"
-                    aria-label={t('Background task running', 'มีงานเบื้องหลังรันอยู่')}
-                  />
-                ) : null}
-                {s.title}
-              </span>
-              <span className="muted sess-m">
-                {relativeTime(Math.floor(s.lastModified / 1000))}
-                {s.gitBranch ? ` · ${s.gitBranch}` : ''}
-                {s.tag && (
-                  <Tag tone="accent" className="sess-tag">
-                    {s.tag}
-                  </Tag>
-                )}
-                {live?.approvals.length ? (
-                  <Tag tone="yellow" className="sess-tag">
-                    {t('Needs approval', 'รออนุมัติ')}
-                  </Tag>
-                ) : null}
-              </span>
-            </button>
-            <button
-              className="btn ghost sm sess-del"
-              title={t('Delete session', 'ลบ session')}
-              aria-label={t(`Delete session ${s.title}`, `ลบ session ${s.title}`)}
-              disabled={!!busy}
-              onClick={() => void removeSession(project.id, s.id, s.title)}
-            >
-              🗑
-            </button>
-          </div>
-        );
-      })}
-      {q.data && !q.data.length && (
+      {g.recent.map(row)}
+      <Fold label={t('Finished tasks', 'งานที่จบแล้ว')} count={g.done.length}>
+        {() => g.done.map(row)}
+      </Fold>
+      <Fold label={t('Older sessions', 'session เก่า')} count={g.older.length}>
+        {() => g.older.map(row)}
+      </Fold>
+      {q.data && !q.data.length && !starting.length && (
         <div className="sess muted">{t('No sessions yet', 'ยังไม่มี session')}</div>
       )}
+    </div>
+  );
+}
+
+function Fold({
+  label,
+  count,
+  children,
+}: {
+  label: string;
+  count: number;
+  children: () => ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  if (!count) return null;
+  return (
+    <>
+      <button className="sess fold" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="sess-t">
+          <span className="fold-c">{open ? '▾' : '▸'}</span>
+          {label} ({count})
+        </span>
+      </button>
+      {open && children()}
+    </>
+  );
+}
+
+/** The task names its session, unless the user gave it a name. */
+export const sessionTitle = (s: ClaudeSession, task: LinkedTask | undefined) =>
+  task && !s.customTitle ? taskTitle(task) : s.title;
+
+function SessionRow({
+  pid,
+  session: s,
+  on,
+  live,
+  task,
+}: {
+  pid: number;
+  session: ClaudeSession;
+  on: boolean;
+  live?: ClaudeRunInfo;
+  task?: LinkedTask;
+}) {
+  const busy = live && (live.state === 'running' || live.state === 'starting');
+  const title = sessionTitle(s, task);
+  return (
+    <div role="listitem" className="sess-row">
+      <button
+        className={`sess${on ? ' on' : ''}`}
+        onClick={() => useClaude.getState().openSession(s.id)}
+        title={title}
+      >
+        <span className="sess-t">
+          {busy ? (
+            <span className="live-dot" aria-label={t('Working', 'กำลังทำงาน')} />
+          ) : live?.activity.length ? (
+            <span
+              className="live-dot"
+              aria-label={t('Background task running', 'มีงานเบื้องหลังรันอยู่')}
+            />
+          ) : null}
+          {title}
+        </span>
+        <span className="muted sess-m">
+          {relativeTime(Math.floor(s.lastModified / 1000))}
+          {s.gitBranch ? ` · ${s.gitBranch}` : ''}
+          {s.tag && (
+            <Tag tone="accent" className="sess-tag">
+              {s.tag}
+            </Tag>
+          )}
+          {live?.approvals.length ? (
+            <Tag tone="yellow" className="sess-tag">
+              {t('Needs approval', 'รออนุมัติ')}
+            </Tag>
+          ) : null}
+        </span>
+      </button>
+      <button
+        className="btn ghost sm sess-del"
+        title={t('Delete session', 'ลบ session')}
+        aria-label={t(`Delete session ${title}`, `ลบ session ${title}`)}
+        disabled={!!busy}
+        onClick={() => void removeSession(pid, s.id, title)}
+      >
+        🗑
+      </button>
     </div>
   );
 }

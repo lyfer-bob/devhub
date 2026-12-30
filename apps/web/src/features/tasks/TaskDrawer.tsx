@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
@@ -23,6 +23,8 @@ import { editProp, tk } from './queries';
 import { TaskRelated } from './links';
 import { Markdown } from './markdown';
 import { openExternal } from '../../lib/external';
+import { useGoto } from '../../lib/goto';
+import { ck } from '../claude/Sidebar';
 
 const CLAUDE_PATH = PAGES.find((p) => p.id === 'claude')!.path;
 
@@ -153,6 +155,17 @@ export function StartTask({
   const [pid, setPid] = useState<number | null>(null);
   const navigate = useNavigate();
   const chosen = pid ?? link?.claudeProjectId ?? lastProject ?? projects.data?.[0]?.id ?? null;
+  const project = projects.data?.find((p) => p.id === chosen);
+  // One session per task: go on in it, unless its file is gone or the user wants a fresh one.
+  const goto = useGoto();
+  const [fresh, setFresh] = useState(false);
+  const linked = link?.sessionId && link.claudeProjectId ? link : null;
+  const sessions = useQuery({
+    queryKey: ck.sessions(linked?.claudeProjectId ?? 0),
+    queryFn: () => api.claude.sessions(linked!.claudeProjectId!),
+    enabled: !!linked,
+  });
+  const gone = !!sessions.data && !sessions.data.some((s) => s.id === linked?.sessionId);
   const start = useMutation({
     mutationFn: () => api.tasks.start(task.id, chosen!),
     onSuccess: (r) => {
@@ -184,32 +197,80 @@ export function StartTask({
         )}
       </p>
     );
-  return (
-    <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-      <select
-        className="input"
-        aria-label={t('Project folder', 'โฟลเดอร์โปรเจกต์')}
-        style={{ width: 'auto', minWidth: 160 }}
-        value={chosen ?? ''}
-        onChange={(e) => setPid(Number(e.target.value))}
-      >
-        {projects.data?.map((p) => (
-          <option key={p.id} value={p.id}>
-            {p.name}
-          </option>
-        ))}
-      </select>
-      <Button
-        variant="primary"
-        size="sm"
-        disabled={!chosen || start.isPending}
-        onClick={() => start.mutate()}
-      >
-        <Icon name="play" size={12} />
-        {t('Start this task', 'เริ่มทำ task นี้')}
-      </Button>
-      {link?.branch && <span className="muted mono">{link.branch}</span>}
+  const hint = (text: ReactNode) => (
+    <div className="muted" style={{ fontSize: 'var(--fs-sm)', marginBottom: 6 }}>
+      {text}
     </div>
+  );
+  if (linked && !gone && !fresh)
+    return (
+      <>
+        {hint(
+          t(
+            'This task already has a Claude session, which knows what was done so far',
+            'task นี้มี Claude session อยู่แล้ว และรู้ว่าทำอะไรไปถึงไหน',
+          ),
+        )}
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => goto.session(linked.claudeProjectId!, linked.sessionId!)}
+          >
+            <Icon name="play" size={12} />
+            {t('Continue this task', 'ทำ task นี้ต่อ')}
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setFresh(true)}>
+            {t('Start over in a new session', 'เริ่มใหม่ใน session ใหม่')}
+          </Button>
+        </div>
+      </>
+    );
+  return (
+    <>
+      {hint(
+        project?.rules ? (
+          t(
+            "Sets the status to In progress · opens a Claude session that follows this project's own steps (CLAUDE.md), its branch rules too",
+            'เปลี่ยนสถานะเป็น In progress · เปิด Claude session ที่ทำตามขั้นตอนของโปรเจกต์เอง (CLAUDE.md) รวมถึงกฎการสร้าง branch',
+          )
+        ) : (
+          <>
+            {t('Creates branch ', 'สร้าง branch ')}
+            <span className="mono">feature/&lt;ID&gt;-…</span>
+            {t(
+              ' · sets the status to In progress · opens a Claude session for the task',
+              ' · เปลี่ยนสถานะเป็น In progress · เปิด Claude session ของงานนี้',
+            )}
+          </>
+        ),
+      )}
+      <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+        <select
+          className="input"
+          aria-label={t('Project folder', 'โฟลเดอร์โปรเจกต์')}
+          style={{ width: 'auto', minWidth: 160 }}
+          value={chosen ?? ''}
+          onChange={(e) => setPid(Number(e.target.value))}
+        >
+          {projects.data?.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+        <Button
+          variant="primary"
+          size="sm"
+          disabled={!chosen || start.isPending}
+          onClick={() => start.mutate()}
+        >
+          <Icon name="play" size={12} />
+          {t('Start this task', 'เริ่มทำ task นี้')}
+        </Button>
+        {link?.branch && <span className="muted mono">{link.branch}</span>}
+      </div>
+    </>
   );
 }
 
@@ -377,14 +438,6 @@ export function TaskDrawer({
               <TaskRelated task={task} board={board} />
               {!done && !locked && (
                 <div className="card start-box">
-                  <div className="muted" style={{ fontSize: 'var(--fs-sm)', marginBottom: 6 }}>
-                    {t('Creates branch ', 'สร้าง branch ')}
-                    <span className="mono">feature/&lt;ID&gt;-…</span>
-                    {t(
-                      ' · sets the status to In progress · opens a Claude session with the task details',
-                      ' · เปลี่ยนสถานะเป็น In progress · เปิด Claude session พร้อมรายละเอียดงาน',
-                    )}
-                  </div>
                   <StartTask task={task} board={board} onStarted={onClose} />
                 </div>
               )}

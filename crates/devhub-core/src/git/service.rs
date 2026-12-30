@@ -275,16 +275,19 @@ pub async fn tree(cwd: &Path, rev: &str) -> Result<Value, Error> {
     Ok(json!({ "paths": paths, "truncated": truncated }))
 }
 
+/// Undo points (`claude/undo.rs`) are commits too, but not the user's: kept out of `--all`.
+pub const NO_UNDO: &str = "--exclude=refs/devhub/*";
+
 /// Search all branches. Text is matched literally (-F), never as a regex.
 pub async fn search(cwd: &Path, field: &str, q: &str) -> Result<Value, Error> {
     let n = format!("-n{}", MAX_SEARCH_RESULTS + 1);
     let empty = json!({ "commits": [], "truncated": false });
     let args: Vec<String> = match field {
-        "message" => vec!["log".into(), "--all".into(), n, "-i".into(), "-F".into(), format!("--grep={q}"), LOG_FORMAT.into()],
-        "author" => vec!["log".into(), "--all".into(), n, "-i".into(), "-F".into(), format!("--author={q}"), LOG_FORMAT.into()],
+        "message" => vec!["log".into(), NO_UNDO.into(), "--all".into(), n, "-i".into(), "-F".into(), format!("--grep={q}"), LOG_FORMAT.into()],
+        "author" => vec!["log".into(), NO_UNDO.into(), "--all".into(), n, "-i".into(), "-F".into(), format!("--author={q}"), LOG_FORMAT.into()],
         "path" => {
             let clean: String = q.chars().filter(|c| !"*?[]\\".contains(*c)).collect();
-            vec!["log".into(), "--all".into(), n, LOG_FORMAT.into(), "--".into(), format!(":(icase,glob)**/*{clean}*")]
+            vec!["log".into(), NO_UNDO.into(), "--all".into(), n, LOG_FORMAT.into(), "--".into(), format!(":(icase,glob)**/*{clean}*")]
         }
         "sha" => {
             if !(4..=64).contains(&q.len()) || !q.chars().all(|c| c.is_ascii_hexdigit()) {

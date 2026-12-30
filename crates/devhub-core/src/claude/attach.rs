@@ -74,6 +74,11 @@ pub fn save(data_dir: &Path, name: &str, data: &str) -> R<Value> {
         return Err(ClaudeError::bad(i18n::t("Files can be up to 20 MB", "ไฟล์ใหญ่ได้ไม่เกิน 20 MB")));
     }
     let bytes = B64.decode(data).map_err(|_| ClaudeError::bad("invalid data"))?;
+    save_bytes(data_dir, name, &bytes)
+}
+
+/// The same for bytes the core itself has (the page of a task).
+pub fn save_bytes(data_dir: &Path, name: &str, bytes: &[u8]) -> R<Value> {
     if bytes.is_empty() {
         return Err(ClaudeError::bad(i18n::t("This file is empty", "ไฟล์นี้ว่างเปล่า")));
     }
@@ -88,7 +93,7 @@ pub fn save(data_dir: &Path, name: &str, data: &str) -> R<Value> {
         let _ = std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700));
     }
     let f = File { path: dir.join(&f.name), ..f };
-    std::fs::write(&f.path, &bytes).map_err(io)?;
+    std::fs::write(&f.path, bytes).map_err(io)?;
     Ok(row(&f))
 }
 

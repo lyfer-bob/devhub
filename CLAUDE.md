@@ -65,7 +65,12 @@ Page switch < 100 ms · Cmd+K < 50 ms · git graph of 50k commits: first rows < 
 1. Work **one phase at a time** in the order of `docs/TASKS.md`. Do not start the next phase until the current phase's "Done when" items pass.
 2. Before coding a phase, read its section in `docs/PLAN.md` and the matching screen in `docs/demo.html`, then post a short plan to the user.
 3. Stop and ask the user when a change would affect security rules or architecture.
-4. Write tests with each feature. Run lint, typecheck and tests before saying a phase is done.
+4. Write tests with each feature. Work is done only when it is **proven** to work (user rule 2026-12-29):
+   - A bug: make it happen first, then show in the same way that it is gone, and keep a test for it.
+   - Every check passes: format, lint, typecheck, unit tests, `cargo test`, clippy and the E2E tests of what changed (all of `pnpm check` before a release). One that fails or cannot run is told to the user, and the work is not called done.
+   - What can be seen on a screen is used for real (the app, or the test server with the fakes) and captured, a change before and after. Look at the captures. Without a screen, show the real output.
+   - Captures hold made-up data only, or stay out of the repo (scratch folder); never secrets.
+   - The report says what was tested, the result of each, and what is **not** tested yet.
 5. Tick items in `docs/TASKS.md` and add a line to `CHANGELOG.md` for user-visible changes. A change that users can see updates `docs/demo.html` and the docs **in the same piece of work**, not later. If that is not possible, say so to the user and write `OPEN: …` in the work log.
 6. Releases follow `docs/RELEASING.md`, in order. Wait until every session working on this project is finished and its work is merged, so everything goes out together (user rule 2026-12-23). Nothing is pushed, tagged or released until every check there has passed, and the user says yes to each push and each release. Its step 3 (source, demo, screenshots, comments, docs, config, security) is a real look at each part, never ticked from memory; tell the user what each part showed before asking for the yes.
 7. Keep commits small with clear messages. Do not commit secrets, `.env`, or the SQLite database.

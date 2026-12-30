@@ -63,7 +63,7 @@ Done when: a session started in terminal Claude Code appears here and can be res
 - [x] Board (drag to change status), Table (sort/filter), Calendar views
 - [x] Edit common properties optimistically (status, select, multi-select, person, date, number, checkbox, relation, title)
 - [x] Create task, view page content, comments
-- [x] "Start this task": create branch `feature/<ID>-<slug>`, open Claude session with task context, set status In progress, link task ↔ branch ↔ session
+- [x] "Start this task": create branch `feature/<ID>-<slug>` (since 1.5.0 not in a project with a `CLAUDE.md`, whose own steps decide), open Claude session with task context, set status In progress, link task ↔ branch ↔ session
 
 Done when: board shows cached data instantly, edits appear in Notion, and 429 responses are retried without user-visible errors.
 

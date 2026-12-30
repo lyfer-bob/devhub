@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.5.0 — 2026-12-30
+
+- **Start this task works like asking for it yourself**: a short message instead of the whole Notion page, which
+  is attached as a file. A project with a `CLAUDE.md` keeps its own steps, and DevHub no longer makes a branch
+  there: its name and base follow the rules of the project. Other git folders still get `feature/<ID>-…`.
+- **One session per task**: a task that was started shows **Continue this task**. A new session is one more click.
+- **A shorter session list**: sessions of finished tasks and all but the 8 newest others fold away. Nothing is
+  deleted, and what is open or running stays in sight. A task's session has the task's ID and title.
+- **Claude asks with buttons** in every DevHub chat, the recommended answer first, not with a numbered list.
+- **Fixed**: the timesheet, sprint points and daily report could give a day to the wrong task. A commit counted
+  for every task branch cut after it, and a long Claude session counted whole for the task of its last branch.
+  Now a commit counts for one task, and a session for the tasks worked on in it that day. **Days already past can
+  change** the next time DevHub scans; hours typed by hand stay.
+- **Fixed**: DevHub's undo points stood in the Git graph and in its search as "devhub undo point". They are hidden
+  there now; **Undo** in the chat works as before.
+- **Fixed**: a new session was missing from the list until Claude's first turn ended.
+- **Fixed**: the **Linked task** box beside a chat always said that no task was linked.
+- **Start this task asks Claude for proof**: before Claude calls the work done, it makes a bug happen first and
+  shows that it is gone, runs every check of the project, captures what can be seen on a screen, and says
+  what is not tested yet.
+
 ## 1.4.1 — 2026-12-28
 
 - **Fixed**: a large picture in a task (or one attached to a Claude message) opened with its lower part

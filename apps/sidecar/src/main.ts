@@ -195,6 +195,12 @@ async function text(sdk: ClaudeSdk, p: Json) {
   }
 }
 
+/** Claude Code alone sometimes writes its questions as a numbered list, which nobody can press. */
+const ASKING = `You are running inside DevHub, a desktop app. The user may also be answering from a phone.
+When the user has to decide, choose or confirm something, ask with the AskUserQuestion tool, which shows buttons. Do not end a turn with questions or numbered choices written as text.
+Say what the user needs to know in your message first, then ask. Give each question 2-4 short options, with the one you recommend first and "(Recommended)" at the end of its label, and say in each description what it means or costs. Ask up to 4 questions in one call. The app adds a field for another answer by itself.
+Do not ask what the code, the docs or the rules of the project already answer.`;
+
 /** Options shared by runs and the model list: same folder, settings, login and binary. */
 const common = (o: { cwd: string; apiKey?: string; claudePath?: string }): Options => ({
   cwd: o.cwd,
@@ -279,7 +285,7 @@ function start(sdk: ClaudeSdk, p: Json) {
     // The likely next prompt, after each turn (off when the user's own settings turn it off).
     promptSuggestions: true,
     ...(o.additionalDirectories ? { additionalDirectories: o.additionalDirectories } : {}),
-    systemPrompt: { type: 'preset', preset: 'claude_code' },
+    systemPrompt: { type: 'preset', preset: 'claude_code', append: ASKING },
   };
   const input = new InputQueue();
   const q = sdk.query({ prompt: input, options });
